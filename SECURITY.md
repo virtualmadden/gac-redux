@@ -28,3 +28,13 @@ Anything that could expose or misuse credentials, for example: tokens or role cr
 written with loose file permissions or where other tools do not expect them, secrets in logs,
 output or error messages, a sign-in flow that accepts a forged callback, or a `gac` command that
 uses a different account or role than it reports.
+
+## Secret cache permissions
+
+- **Unix (macOS and Linux):** `gac` creates cache directories with mode `0700` and writes SSO
+  tokens, client registrations, and cached role credentials with mode `0600`, replacing a symlink
+  at the target path rather than following it.
+- **Windows:** `gac` relies on the ACL inherited from `%USERPROFILE%\.aws`, matching the AWS CLI,
+  so the crate stays `unsafe`-free. `gac doctor` inspects the DACL on secret files and cache
+  directories and warns if any account beyond the current user, `SYSTEM`, and `Administrators`
+  has access.

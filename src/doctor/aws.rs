@@ -151,21 +151,39 @@ fn too_open(mode: u32) -> bool {
 
 fn check_modes(report: &mut Report, actions: &mut Vec<Action>, paths: &AwsPaths) {
     let mut private = |path: &Path, mode: u32, problem: &str| {
-        let Some(current) = fsx::mode(path).filter(|m| too_open(*m)) else {
+        if let Some(current) = fsx::mode(path).filter(|m| too_open(*m)) {
+            report.warn_fixable(
+                "file-modes",
+                format!("{} is {current:o}: {problem}", path.display()),
+                format!("chmod {mode:o} {}", path.display()),
+            );
+            actions.push(Action::Chmod {
+                path: path.to_owned(),
+                mode,
+            });
             return;
-        };
-        report.warn_fixable(
-            "file-modes",
-            format!("{} is {current:o}: {problem}", path.display()),
-            format!("chmod {mode:o} {}", path.display()),
-        );
-        actions.push(Action::Chmod {
-            path: path.to_owned(),
-            mode,
-        });
+        }
+        if let Some(trustees) = fsx::windows_loose_trustees(path).filter(|t| !t.is_empty()) {
+            report.warn(
+                "file-modes",
+                format!(
+                    "{} grants access to {}: {problem}",
+                    path.display(),
+                    trustees.join(", ")
+                ),
+                format!(
+                    "icacls \"{}\" /inheritance:r /grant:r \"%USERNAME%:(F)\" \"SYSTEM:(F)\" \"*S-1-5-32-544:(F)\"",
+                    path.display()
+                ),
+            );
+        }
     };
     private(paths.credentials_file(), 0o600, "other users can read it");
-    for dir in [paths.sso_cache_dir(), paths.state_dir()] {
+    for dir in [
+        paths.sso_cache_dir(),
+        paths.cli_cache_dir(),
+        paths.state_dir(),
+    ] {
         private(&dir, 0o700, "other users can list it");
     }
     for file in json_files(&paths.sso_cache_dir()) {
@@ -173,6 +191,13 @@ fn check_modes(report: &mut Report, actions: &mut Vec<Action>, paths: &AwsPaths)
             &file,
             0o600,
             "it holds a portal session other users can read",
+        );
+    }
+    for file in json_files(&paths.cli_cache_dir()) {
+        private(
+            &file,
+            0o600,
+            "it holds cached role credentials other users can read",
         );
     }
     if !report.findings.iter().any(|f| f.check == "file-modes") {
@@ -520,5 +545,42 @@ sso_region = us-east-1
         assert_eq!(report.findings[0].check, "home");
         assert_eq!(report.findings[0].level, Level::Warn);
         assert!(report.has_failures(), "an unparsable config fails");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn warns_on_loose_windows_acl_for_secret_cache() {
+        let home = tempfile::tempdir().unwrap();
+        let home_str = home.path().to_str().unwrap();
+        let paths = AwsPaths::from_vars(|name| {
+            (name == "HOME" || name == "USERPROFILE").then(|| home_str.into())
+        })
+        .unwrap();
+        let token = paths.sso_cache_dir().join("token.json");
+        fsx::write_atomic(&token, b"{}", fsx::ModePolicy::Private).unwrap();
+        let status = std::process::Command::new("icacls")
+            .arg(&token)
+            .args(["/grant", "*S-1-1-0:R"])
+            .status()
+            .unwrap();
+        assert!(status.success(), "icacls /grant failed: {status}");
+
+        let report = run(&Inputs {
+            paths: &paths,
+            files: Err("unused".into()),
+            home_var: None,
+            userprofile_var: None,
+            now: Timestamp::now(),
+            refresh_failures: &BTreeMap::new(),
+            old_vars: Vec::new(),
+        })
+        .report;
+        assert!(
+            report.findings.iter().any(|f| {
+                f.check == "file-modes" && f.level == Level::Warn && f.message.contains("Everyone")
+            }),
+            "expected a Windows ACL warning for Everyone: {:?}",
+            report.findings
+        );
     }
 }
