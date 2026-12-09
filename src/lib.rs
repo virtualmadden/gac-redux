@@ -1,6 +1,6 @@
 //! gac-redux: short-lived AWS credentials through IAM Identity Center.
 //!
-//! The library exists to serve the `gac` binary; its API stays private until 1.0.
+//! The library exists to serve the `gac` binary; it is not a public API.
 //!
 //! These modules carry no AWS types, so a future tool for another cloud could share them:
 //! `fsx`, `secret`, `oauth`, `inventory`, `ui` and the `doctor` framework.
