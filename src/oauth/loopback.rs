@@ -13,12 +13,19 @@ use hyper::header::{CACHE_CONTROL, CONTENT_TYPE};
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper::{Method, Request, Response, StatusCode};
-use hyper_util::rt::TokioIo;
+use hyper_util::rt::{TokioIo, TokioTimer};
 use tokio::net::TcpListener;
-use tokio::sync::mpsc;
+use tokio::sync::{Semaphore, mpsc};
 
 use crate::error::{Error, Result};
 use crate::secret::SecretString;
+
+/// Maximum callback connections served at once; extra connections are dropped rather than
+/// spawning unbounded tasks.
+const MAX_CONCURRENT_CONNECTIONS: usize = 16;
+
+/// How long an accepted loopback connection may sit before finishing its request headers.
+const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(5);
 
 const PAGE_DONE: &str = "<!doctype html><meta charset=utf-8><title>Signed in</title>\
 <body style=\"font-family:system-ui,sans-serif;margin:3rem\"><h1>Signed in</h1>\
@@ -64,7 +71,26 @@ impl Loopback {
         state: &str,
         timeout: Duration,
     ) -> Result<SecretString> {
+        self.wait_for_code_with(
+            path,
+            state,
+            timeout,
+            MAX_CONCURRENT_CONNECTIONS,
+            HEADER_READ_TIMEOUT,
+        )
+        .await
+    }
+
+    async fn wait_for_code_with(
+        self,
+        path: &str,
+        state: &str,
+        timeout: Duration,
+        max_connections: usize,
+        header_read_timeout: Duration,
+    ) -> Result<SecretString> {
         let (tx, mut rx) = mpsc::channel::<Outcome>(1);
+        let permits = Arc::new(Semaphore::new(max_connections));
         let deadline = tokio::time::sleep(timeout);
         tokio::pin!(deadline);
         loop {
@@ -79,6 +105,11 @@ impl Loopback {
                             continue;
                         }
                     };
+                    let Ok(permit) = Arc::clone(&permits).try_acquire_owned() else {
+                        tracing::debug!("dropping excess loopback callback connection");
+                        drop(stream);
+                        continue;
+                    };
                     let handler = Handler {
                         path: path.to_owned(),
                         state: state.to_owned(),
@@ -86,8 +117,10 @@ impl Loopback {
                     };
                     let tx = tx.clone();
                     // Each connection is served on its own task: a browser may open speculative
-                    // connections that never send a request.
+                    // connections that never send a request. The semaphore bounds concurrent tasks
+                    // and `header_read_timeout` frees permits held by idle connections.
                     tokio::spawn(async move {
+                        let _permit = permit;
                         let outcome = Arc::clone(&handler.outcome);
                         let service = service_fn(move |req| {
                             let handler = handler.clone();
@@ -95,6 +128,8 @@ impl Loopback {
                         });
                         let _ = http1::Builder::new()
                             .keep_alive(false)
+                            .timer(TokioTimer::new())
+                            .header_read_timeout(header_read_timeout)
                             .serve_connection(TokioIo::new(stream), service)
                             .await;
                         // Report only after the response is written, so the browser sees it.
@@ -149,7 +184,10 @@ impl Handler {
             return page(StatusCode::BAD_REQUEST, PAGE_FAILED);
         }
         let (status, body, outcome) = if let Some(error) = error {
-            let detail = description.map(|d| format!(": {d}")).unwrap_or_default();
+            let error = sanitize_for_terminal(&error);
+            let detail = description
+                .map(|d| format!(": {}", sanitize_for_terminal(&d)))
+                .unwrap_or_default();
             (
                 StatusCode::OK,
                 PAGE_FAILED,
@@ -174,6 +212,18 @@ impl Handler {
             .expect("the outcome lock is never poisoned") = Some(outcome);
         page(status, body)
     }
+}
+
+fn sanitize_for_terminal(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        if ch.is_control() {
+            out.extend(ch.escape_debug());
+        } else {
+            out.push(ch);
+        }
+    }
+    out
 }
 
 fn page(status: StatusCode, body: &'static str) -> Response<Full<Bytes>> {
@@ -262,6 +312,65 @@ mod tests {
             err.to_string(),
             "the sign-in failed with `access_denied`: nope"
         );
+    }
+
+    #[tokio::test]
+    async fn escapes_control_characters_in_authorization_server_errors() {
+        let loopback = Loopback::bind(None).await.unwrap();
+        let port = loopback.port;
+        let waiter = tokio::spawn(loopback.wait_for_code("/cb", "s1", Duration::from_secs(10)));
+        get(
+            port,
+            "/cb?error=access_denied%1b%5b31m&error_description=nope%1b%5b31m%0d%0afake&state=s1",
+        )
+        .await;
+        let err = waiter.await.unwrap().unwrap_err();
+        let rendered = err.to_string();
+        assert!(!rendered.chars().any(char::is_control), "{rendered:?}");
+        assert_eq!(
+            rendered,
+            r"the sign-in failed with `access_denied\u{1b}[31m`: nope\u{1b}[31m\r\nfake"
+        );
+    }
+
+    #[tokio::test]
+    async fn completes_after_idle_connections_exceed_the_cap() {
+        let loopback = Loopback::bind(None).await.unwrap();
+        let port = loopback.port;
+        let cap = 4;
+        let header_timeout = Duration::from_millis(100);
+        let waiter = tokio::spawn(loopback.wait_for_code_with(
+            "/cb",
+            "s1",
+            Duration::from_secs(10),
+            cap,
+            header_timeout,
+        ));
+
+        // Open more idle connections than the cap without sending any bytes.
+        let mut idle = Vec::new();
+        for _ in 0..(cap * 2) {
+            idle.push(
+                tokio::net::TcpStream::connect(("127.0.0.1", port))
+                    .await
+                    .unwrap(),
+            );
+        }
+
+        // Every idle connection should be closed promptly: excess ones by the cap, the rest by
+        // `header_read_timeout`, freeing permits for the real callback.
+        for stream in &mut idle {
+            let mut buf = [0u8; 1];
+            let read = tokio::time::timeout(Duration::from_secs(2), stream.read(&mut buf))
+                .await
+                .expect("idle connection should be closed before timeout");
+            assert!(matches!(read, Ok(0) | Err(_)), "unexpected read: {read:?}");
+        }
+
+        let response = get(port, "/cb?code=abc&state=s1").await;
+        assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+        let code = waiter.await.unwrap().unwrap();
+        assert_eq!(code.expose_secret(), "abc");
     }
 
     #[tokio::test(start_paused = true)]
