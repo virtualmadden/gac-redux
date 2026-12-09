@@ -161,12 +161,19 @@ impl Portal {
             return Err(missing());
         };
         let expiration = Timestamp::from_millisecond(creds.expiration()).map_err(|_| missing())?;
-        Ok(RoleCredentials {
+        let creds = RoleCredentials {
             access_key_id: access_key_id.to_owned(),
             secret_access_key: SecretString::from(secret_access_key.to_owned()),
             session_token: SecretString::from(session_token.to_owned()),
             expiration,
-        })
+        };
+        if !creds.is_well_formed() {
+            return Err(Error::Service {
+                operation: "GetRoleCredentials",
+                message: "the response contained invalid credential characters".into(),
+            });
+        }
+        Ok(creds)
     }
 
     /// `sso:Logout`: revokes the token server-side.

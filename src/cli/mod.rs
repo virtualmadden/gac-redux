@@ -303,7 +303,7 @@ struct ConsoleArgs {
 
 #[derive(Debug, Args)]
 #[command(
-    after_help = "The role is ACCOUNT/ROLE, else that of --profile, AWS_PROFILE or the [default] profile.\nThe variables are those `gac exec` sets. Load them with `eval \"$(gac env)\"`, in fish with\n`gac env --format fish | source`, in PowerShell with `gac env --format powershell | Invoke-Expression`."
+    after_help = "The role is ACCOUNT/ROLE, else that of --profile, AWS_PROFILE or the [default] profile.\nThe variables are those `gac exec` sets. Load them with `eval \"$(gac env)\"`, in fish with\n`gac env --format fish | source`, in PowerShell with `gac env --format powershell | Out-String | Invoke-Expression`."
 )]
 struct EnvArgs {
     /// Use the account and role of this profile.
