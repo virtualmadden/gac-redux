@@ -26,7 +26,7 @@ cargo test --release --test smoke -- --ignored --nocapture
 [`tests/smoke.rs`](../tests/smoke.rs) builds that branch and runs the steps below in a throwaway
 HOME. You approve the two logins, pick a role in `gac select` and confirm the console opened; it
 checks the rest, stops at the first failure, and ends with the row for the release pull request.
-The AWS calls use the first synced profile, or the one `GAC_SMOKE_PROFILE` names.
+The AWS calls use the role you picked in `gac select`, or the profile `GAC_SMOKE_PROFILE` names.
 
 ## By hand
 

@@ -7,7 +7,8 @@
 //!     cargo test --release --test smoke -- --ignored --nocapture
 //! ```
 //!
-//! `GAC_SMOKE_PROFILE` picks the synced profile the AWS calls use; the first one otherwise.
+//! `GAC_SMOKE_PROFILE` overrides the synced profile the AWS calls use; otherwise they reuse the
+//! role picked in `gac select` (falling back to the first synced profile).
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -57,6 +58,7 @@ fn smoke_test_against_a_real_identity_center() {
         start_url,
         region,
         wanted_profile: var("GAC_SMOKE_PROFILE"),
+        selected: None,
         role: None,
     };
     // Check the AWS CLI before any login, so a missing one leaves no session to revoke.
@@ -126,6 +128,9 @@ struct Smoke {
     start_url: String,
     region: String,
     wanted_profile: Option<String>,
+    /// Account ID and role name picked in `select`, reused by `sync` unless `GAC_SMOKE_PROFILE`
+    /// overrides it.
+    selected: Option<(String, String)>,
     /// The synced profile the AWS calls use, once `sync` wrote it.
     role: Option<Role>,
 }
@@ -172,6 +177,7 @@ impl Smoke {
             account_id,
             role_name,
         )?;
+        self.selected = Some((account_id.to_owned(), role_name.to_owned()));
         expect_success(&self.gac(&["select", "--clear"]), "")?;
         let out = self.aws(&["sts", "get-caller-identity"]);
         if out.status.success() || !text(&out).contains("Unable to locate credentials") {
@@ -335,7 +341,7 @@ impl Smoke {
             .ok_or_else(|| format!("`gac status` lists no session `{SESSION}`: {status}"))
     }
 
-    /// `GAC_SMOKE_PROFILE`, or the first profile in the sync block, with its account and role.
+    /// `GAC_SMOKE_PROFILE`, else the role picked in `select`, else the first synced profile.
     fn synced_role(&self) -> Result<Role, String> {
         let config = self.config()?;
         let block = config
@@ -362,16 +368,23 @@ impl Smoke {
                 });
             }
         }
-        match &self.wanted_profile {
-            Some(wanted) => roles
+        if let Some(wanted) = &self.wanted_profile {
+            return roles
                 .into_iter()
                 .find(|r| &r.profile == wanted)
-                .ok_or_else(|| format!("no synced profile `{wanted}` (GAC_SMOKE_PROFILE)")),
-            None => roles
-                .into_iter()
-                .next()
-                .ok_or_else(|| "sync wrote no profiles".into()),
+                .ok_or_else(|| format!("no synced profile `{wanted}` (GAC_SMOKE_PROFILE)"));
         }
+        if let Some((account_id, role_name)) = &self.selected
+            && let Some(index) = roles
+                .iter()
+                .position(|r| &r.account_id == account_id && &r.name == role_name)
+        {
+            return Ok(roles.swap_remove(index));
+        }
+        roles
+            .into_iter()
+            .next()
+            .ok_or_else(|| "sync wrote no profiles".into())
     }
 
     fn role(&self) -> &Role {
