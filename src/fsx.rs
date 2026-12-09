@@ -234,6 +234,7 @@ fn is_private_windows_trustee(sid: &str, current_user_sid: Option<&str>) -> bool
         "SY" | "S-1-5-18"
             | "BA"
             | "S-1-5-32-544"
+            | "LA"
             | "CO"
             | "S-1-3-0"
             | "OW"
@@ -530,7 +531,7 @@ mod tests {
     fn loose_sddl_trustees_allows_owner_system_and_admins_only() {
         let me = "S-1-5-21-100-200-300-1001";
         let private = format!(
-            "D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;{me})(A;OICIIO;FA;;;CO)(D;;FA;;;WD)S:(AU;FA;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;WD)"
+            "D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;LA)(A;OICI;FA;;;{me})(A;OICIIO;FA;;;CO)(D;;FA;;;WD)S:(AU;FA;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;WD)"
         );
         assert_eq!(
             loose_sddl_trustees(&private, Some(me)),
