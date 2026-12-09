@@ -104,7 +104,7 @@ These outputs are stable:
 | `fixed` | With `--fix`, what it changed |
 
 A `check` names one area: `home`, `file-modes`, `config`, `mixed-credentials`, `sessions`,
-`legacy-profiles`, `managed-blocks`, `default-profile` or `older-release`. New checks may appear.
+`legacy-profiles`, `managed-blocks` or `default-profile`. New checks may appear.
 
 `gac env --format json` is an object from each variable name to its value, or `null` to unset it.
 
@@ -132,7 +132,7 @@ The blocks:
 ```
 
 - The markers stay as shown. Every 1.x release reads the blocks an earlier release wrote,
-  including 0.x blocks and those with the `# BEGIN gac sync` markers from before the rename.
+  including 0.x blocks.
 - The BEGIN line of a sync block stores the settings that wrote it: `session`, `mode`, `name`,
   `region`, `include`, `exclude` and `chain`. In values, a space, `%`, `=` and control characters
   are percent-encoded. A minor release may add a setting. An older 1.x ignores a setting it does

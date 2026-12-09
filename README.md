@@ -137,8 +137,7 @@ in `gac credential-process`, it exits with code `3` instead. Exit codes: `0` ok,
 `AWS_ENDPOINT_URL_SSO_OIDC` and `NO_COLOR`. Its own state lives in `~/.aws/gac-redux/` (mode 0700).
 
 Upgrading needs nothing more than installing the new version; [docs/upgrading.md](docs/upgrading.md)
-lists what changed during 0.x, including the rename from the `gac` pre-release. `gac doctor` reports
-anything an older release left behind.
+lists what changed during 0.x.
 
 ## Questions
 
