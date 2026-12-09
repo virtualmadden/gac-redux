@@ -72,13 +72,16 @@ pub fn ensure_private_dir(path: &Path) -> Result<()> {
         .map_err(|err| Error::io_at("create directory", path, err))
 }
 
-/// The permission bits of a file, where the platform has them.
+/// The permission bits of a non-symlink file or directory, where the platform has them.
+/// Returns `None` for symlinks so `doctor --fix` never `chmod`s a symlink's target.
 #[cfg(unix)]
 pub fn mode(path: &Path) -> Option<u32> {
     use std::os::unix::fs::PermissionsExt;
-    fs::metadata(path)
-        .ok()
-        .map(|m| m.permissions().mode() & 0o7777)
+    let meta = fs::symlink_metadata(path).ok()?;
+    if meta.file_type().is_symlink() {
+        return None;
+    }
+    Some(meta.permissions().mode() & 0o7777)
 }
 
 /// The permission bits of a file, where the platform has them.
@@ -110,9 +113,10 @@ pub fn windows_loose_trustees(path: &Path) -> Option<Vec<String>> {
         return None;
     }
     let current_sid = current_windows_user_sid()?;
+    let icacls = windows_system_exe("icacls.exe")?;
     let dir = tempfile::tempdir().ok()?;
     let saved = dir.path().join("acl");
-    let status = std::process::Command::new("icacls")
+    let status = std::process::Command::new(icacls)
         .arg(path)
         .arg("/save")
         .arg(&saved)
@@ -134,11 +138,21 @@ pub fn windows_loose_trustees(_path: &Path) -> Option<Vec<String>> {
     None
 }
 
+/// Resolves a Windows built-in tool under `%SystemRoot%\System32` so an untrusted working
+/// directory or `PATH` entry cannot hijack it.
+#[cfg(windows)]
+fn windows_system_exe(name: &str) -> Option<PathBuf> {
+    let root = std::env::var_os("SystemRoot").filter(|v| !v.is_empty())?;
+    let path = PathBuf::from(root).join("System32").join(name);
+    path.is_file().then_some(path)
+}
+
 #[cfg(windows)]
 fn current_windows_user_sid() -> Option<&'static str> {
     static SID: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
     SID.get_or_init(|| {
-        let output = std::process::Command::new("whoami")
+        let whoami = windows_system_exe("whoami.exe")?;
+        let output = std::process::Command::new(whoami)
             .args(["/user", "/fo", "csv", "/nh"])
             .output()
             .ok()?;
@@ -313,9 +327,8 @@ pub fn write_atomic(path: &Path, contents: &[u8], policy: ModePolicy) -> Result<
 fn apply_mode(file: &File, existing: Option<u32>, policy: ModePolicy) -> io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
     let mode = match (policy, existing) {
-        (ModePolicy::Private, Some(existing)) => existing & 0o600,
         (ModePolicy::Keep, Some(existing)) => existing,
-        (_, None) => 0o600,
+        (ModePolicy::Private | ModePolicy::Keep, _) => 0o600,
     };
     file.set_permissions(fs::Permissions::from_mode(mode))
 }
@@ -445,6 +458,16 @@ mod tests {
         fs::set_permissions(&secret, fs::Permissions::from_mode(0o644)).unwrap();
         write_atomic(&secret, b"y", ModePolicy::Private).unwrap();
         assert_eq!(mode(&secret), Some(0o600));
+
+        // ModePolicy::Private restores 0o600 even if the old file lacked owner bits.
+        fs::set_permissions(&secret, fs::Permissions::from_mode(0o044)).unwrap();
+        write_atomic(&secret, b"z", ModePolicy::Private).unwrap();
+        assert_eq!(mode(&secret), Some(0o600));
+
+        // mode() ignores symlinks so `doctor --fix` does not chmod symlink targets.
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&config, &link).unwrap();
+        assert_eq!(mode(&link), None);
     }
 
     #[cfg(unix)]
