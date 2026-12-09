@@ -113,7 +113,7 @@ $ aws s3 ls --profile payments-prod/ReadOnly
 | `gac setup` | Creates an `[sso-session]` in the session's managed block, or reuses one `aws configure sso` already wrote |
 | `gac login` | Signs in and writes the shared token cache. `--device-code`, `--pkce`, `--no-browser`, `--port N`, `-p PROFILE` |
 | `gac select` | Picks the account and role of the `[default]` profile from a list of every session's accounts and roles. `ACCOUNT/ROLE` picks without the list, `--clear` takes them out again, `--adopt` takes over a `[default]` you wrote, `--print` prints the chosen role's profile name instead of writing anything |
-| `gac logout` | Revokes the session (`sso:Logout`), deletes its token and, as `aws sso logout` does, every role credential the AWS CLI cached from SSO tokens. `--all` |
+| `gac logout` | Revokes the session (`sso:Logout`), deletes its token and, as `aws sso logout` does, every role credential the AWS CLI cached from SSO tokens. An already-open AWS console tab keeps its browser session until you sign out in the console. `-p PROFILE`, `--all` |
 | `gac status` | Sessions, token and registration expiry, sync blocks. No secrets. Refreshes an expired token, as the next AWS command would, to show whether the session still works. `--json` |
 | `gac sync` | Writes and prunes the managed block. `--mode sso\|process`, `--name TEMPLATE`, `--include`/`--exclude GLOB`, `--chain SOURCE=ROLE_ARN`, `--region`, `--reset`, `--refresh`, `--dry-run`. `--remove` deletes the block and its profiles, keeping a session `gac setup` wrote into it |
 | `gac list` | Accounts and roles, from a one-hour inventory cache. `--json`, `--refresh` |

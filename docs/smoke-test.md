@@ -83,7 +83,9 @@ function awsx { In-Smoke aws $args }
 11. **Doctor.** `gac doctor` reports no `[fail]`.
 12. **Logout.** `gac logout` prints ``Logged out of session `smoke`. ``; `gac status` shows
     `not logged in`, `gac list --refresh --no-input` exits with code 3, and the call from step 7
-    now fails: the role credentials the AWS CLI cached are gone too.
+    now fails: the role credentials the AWS CLI cached are gone too. (An AWS console tab opened in
+    step 10 keeps its browser session cookie until you sign out in the console; AWS does not
+    invalidate console cookies on `sso:Logout`.)
 13. **Remove.** Still logged out, `gac sync --remove` reports ``Removed the `smoke` block``, and
     `[sso-session smoke]` stays: `gac status` still lists the session.
 

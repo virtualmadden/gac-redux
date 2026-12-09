@@ -344,47 +344,11 @@ impl Smoke {
     /// `GAC_SMOKE_PROFILE`, else the role picked in `select`, else the first synced profile.
     fn synced_role(&self) -> Result<Role, String> {
         let config = self.config()?;
-        let block = config
-            .split("# BEGIN gac-redux sync session=smoke")
-            .nth(1)
-            .and_then(|rest| rest.split("# END gac-redux sync").next())
-            .ok_or("the config file has no sync block")?;
-        let mut roles = Vec::new();
-        for section in block.split("\n[profile ").skip(1) {
-            let (name, body) = section.split_once(']').unwrap_or_default();
-            let key = |key: &str| {
-                body.lines().find_map(|line| {
-                    let (k, v) = line.split_once('=')?;
-                    (k.trim() == key).then(|| v.trim().to_owned())
-                })
-            };
-            if let (Some(account_id), Some(role_name)) =
-                (key("sso_account_id"), key("sso_role_name"))
-            {
-                roles.push(Role {
-                    profile: name.trim().to_owned(),
-                    account_id,
-                    name: role_name,
-                });
-            }
-        }
-        if let Some(wanted) = &self.wanted_profile {
-            return roles
-                .into_iter()
-                .find(|r| &r.profile == wanted)
-                .ok_or_else(|| format!("no synced profile `{wanted}` (GAC_SMOKE_PROFILE)"));
-        }
-        if let Some((account_id, role_name)) = &self.selected
-            && let Some(index) = roles
-                .iter()
-                .position(|r| &r.account_id == account_id && &r.name == role_name)
-        {
-            return Ok(roles.swap_remove(index));
-        }
-        roles
-            .into_iter()
-            .next()
-            .ok_or_else(|| "sync wrote no profiles".into())
+        let selected = self
+            .selected
+            .as_ref()
+            .map(|(account_id, role_name)| (account_id.as_str(), role_name.as_str()));
+        pick_synced_role(&config, self.wanted_profile.as_deref(), selected)
     }
 
     fn role(&self) -> &Role {
@@ -510,4 +474,92 @@ fn tail(out: &Output) -> String {
     let lines: Vec<&str> = text.lines().collect();
     let start = lines.len().saturating_sub(15);
     format!("{}\n{}", out.status, lines[start..].join("\n"))
+}
+
+fn pick_synced_role(
+    config: &str,
+    wanted_profile: Option<&str>,
+    selected: Option<(&str, &str)>,
+) -> Result<Role, String> {
+    let block = config
+        .split("# BEGIN gac-redux sync session=smoke")
+        .nth(1)
+        .and_then(|rest| rest.split("# END gac-redux sync").next())
+        .ok_or("the config file has no sync block")?;
+    let mut roles = Vec::new();
+    for section in block.split("\n[profile ").skip(1) {
+        let (name, body) = section.split_once(']').unwrap_or_default();
+        let key = |key: &str| {
+            body.lines().find_map(|line| {
+                let (k, v) = line.split_once('=')?;
+                (k.trim() == key).then(|| v.trim().to_owned())
+            })
+        };
+        if let (Some(account_id), Some(role_name)) = (key("sso_account_id"), key("sso_role_name")) {
+            roles.push(Role {
+                profile: name.trim().to_owned(),
+                account_id,
+                name: role_name,
+            });
+        }
+    }
+    if let Some(wanted) = wanted_profile {
+        return roles
+            .into_iter()
+            .find(|r| r.profile == wanted)
+            .ok_or_else(|| format!("no synced profile `{wanted}` (GAC_SMOKE_PROFILE)"));
+    }
+    if let Some((account_id, role_name)) = selected
+        && let Some(index) = roles
+            .iter()
+            .position(|r| r.account_id == account_id && r.name == role_name)
+    {
+        return Ok(roles.swap_remove(index));
+    }
+    roles
+        .into_iter()
+        .next()
+        .ok_or_else(|| "sync wrote no profiles".into())
+}
+
+#[test]
+fn synced_role_prefers_override_then_selected_then_first() {
+    let config = "\
+# BEGIN gac-redux sync session=smoke mode=sso name={account}/{role}
+[profile prod/AdministratorAccess]
+sso_session = smoke
+sso_account_id = 111122223333
+sso_role_name = AdministratorAccess
+
+[profile prod/PowerUserAccess]
+sso_session = smoke
+sso_account_id = 111122223333
+sso_role_name = PowerUserAccess
+# END gac-redux sync session=smoke
+";
+
+    // Explicit GAC_SMOKE_PROFILE beats the role chosen in `select`.
+    let role = pick_synced_role(
+        config,
+        Some("prod/AdministratorAccess"),
+        Some(("111122223333", "PowerUserAccess")),
+    )
+    .unwrap();
+    assert_eq!(role.profile, "prod/AdministratorAccess");
+
+    // Without an override, reuse the role chosen in `select`.
+    let role = pick_synced_role(config, None, Some(("111122223333", "PowerUserAccess"))).unwrap();
+    assert_eq!(role.profile, "prod/PowerUserAccess");
+
+    // Without a selection (or if it is not synced), fall back to the first synced profile.
+    let role = pick_synced_role(config, None, None).unwrap();
+    assert_eq!(role.profile, "prod/AdministratorAccess");
+    let role = pick_synced_role(config, None, Some(("999999999999", "Other"))).unwrap();
+    assert_eq!(role.profile, "prod/AdministratorAccess");
+
+    // An unknown GAC_SMOKE_PROFILE fails instead of silently falling back.
+    let err = pick_synced_role(config, Some("prod/Missing"), None)
+        .err()
+        .unwrap();
+    assert!(err.contains("prod/Missing"), "{err}");
 }
