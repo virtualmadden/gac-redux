@@ -19,6 +19,7 @@ use tokio::sync::{Semaphore, mpsc};
 
 use crate::error::{Error, Result};
 use crate::secret::SecretString;
+use crate::ui;
 
 /// Maximum callback connections served at once; extra connections are dropped rather than
 /// spawning unbounded tasks.
@@ -26,6 +27,10 @@ const MAX_CONCURRENT_CONNECTIONS: usize = 16;
 
 /// How long an accepted loopback connection may sit before finishing its request headers.
 const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Maximum total lifetime of a single loopback connection (headers + response write), so a
+/// stalled reader cannot hold a semaphore permit indefinitely.
+const CONNECTION_TIMEOUT: Duration = Duration::from_secs(10);
 
 const PAGE_DONE: &str = "<!doctype html><meta charset=utf-8><title>Signed in</title>\
 <body style=\"font-family:system-ui,sans-serif;margin:3rem\"><h1>Signed in</h1>\
@@ -77,6 +82,7 @@ impl Loopback {
             timeout,
             MAX_CONCURRENT_CONNECTIONS,
             HEADER_READ_TIMEOUT,
+            CONNECTION_TIMEOUT,
         )
         .await
     }
@@ -88,6 +94,7 @@ impl Loopback {
         timeout: Duration,
         max_connections: usize,
         header_read_timeout: Duration,
+        connection_timeout: Duration,
     ) -> Result<SecretString> {
         let (tx, mut rx) = mpsc::channel::<Outcome>(1);
         let permits = Arc::new(Semaphore::new(max_connections));
@@ -126,12 +133,15 @@ impl Loopback {
                             let handler = handler.clone();
                             async move { Ok::<_, Infallible>(handler.handle(&req)) }
                         });
-                        let _ = http1::Builder::new()
-                            .keep_alive(false)
-                            .timer(TokioTimer::new())
-                            .header_read_timeout(header_read_timeout)
-                            .serve_connection(TokioIo::new(stream), service)
-                            .await;
+                        let _ = tokio::time::timeout(
+                            connection_timeout,
+                            http1::Builder::new()
+                                .keep_alive(false)
+                                .timer(TokioTimer::new())
+                                .header_read_timeout(header_read_timeout)
+                                .serve_connection(TokioIo::new(stream), service),
+                        )
+                        .await;
                         // Report only after the response is written, so the browser sees it.
                         let taken = outcome.lock().expect("the outcome lock is never poisoned").take();
                         if let Some(outcome) = taken {
@@ -177,16 +187,19 @@ impl Handler {
                 _ => {}
             }
         }
-        if state.as_deref() != Some(self.state.as_str()) {
+        if !state
+            .as_deref()
+            .is_some_and(|got| constant_time_eq(got.as_bytes(), self.state.as_bytes()))
+        {
             // Not this login's redirect (a prefetch, a reload, another local process): answer it
             // and keep waiting, so a stray request cannot end the login.
             tracing::debug!("ignored a callback without the expected state");
             return page(StatusCode::BAD_REQUEST, PAGE_FAILED);
         }
         let (status, body, outcome) = if let Some(error) = error {
-            let error = sanitize_for_terminal(&error);
+            let error = ui::sanitize_terminal(&error);
             let detail = description
-                .map(|d| format!(": {}", sanitize_for_terminal(&d)))
+                .map(|d| format!(": {}", ui::sanitize_terminal(&d)))
                 .unwrap_or_default();
             (
                 StatusCode::OK,
@@ -195,7 +208,7 @@ impl Handler {
                     "the sign-in failed with `{error}`{detail}"
                 ))),
             )
-        } else if let Some(code) = code {
+        } else if let Some(code) = code.filter(|c| !c.is_empty()) {
             (StatusCode::OK, PAGE_DONE, Ok(SecretString::from(code)))
         } else {
             (
@@ -214,16 +227,15 @@ impl Handler {
     }
 }
 
-fn sanitize_for_terminal(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for ch in s.chars() {
-        if ch.is_control() {
-            out.extend(ch.escape_debug());
-        } else {
-            out.push(ch);
-        }
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
     }
-    out
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    std::hint::black_box(diff) == 0
 }
 
 fn page(status: StatusCode, body: &'static str) -> Response<Full<Bytes>> {
@@ -315,13 +327,24 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn rejects_empty_authorization_code() {
+        let loopback = Loopback::bind(None).await.unwrap();
+        let port = loopback.port;
+        let waiter = tokio::spawn(loopback.wait_for_code("/cb", "s1", Duration::from_secs(10)));
+        let response = get(port, "/cb?code=&state=s1").await;
+        assert!(response.starts_with("HTTP/1.1 400"), "{response}");
+        let err = waiter.await.unwrap().unwrap_err();
+        assert!(err.to_string().contains("no authorization code"), "{err}");
+    }
+
+    #[tokio::test]
     async fn escapes_control_characters_in_authorization_server_errors() {
         let loopback = Loopback::bind(None).await.unwrap();
         let port = loopback.port;
         let waiter = tokio::spawn(loopback.wait_for_code("/cb", "s1", Duration::from_secs(10)));
         get(
             port,
-            "/cb?error=access_denied%1b%5b31m&error_description=nope%1b%5b31m%0d%0afake&state=s1",
+            "/cb?error=access_denied%1b%5b31m&error_description=nope%1b%5b31m%0d%0a%e2%80%aefake&state=s1",
         )
         .await;
         let err = waiter.await.unwrap().unwrap_err();
@@ -329,7 +352,7 @@ mod tests {
         assert!(!rendered.chars().any(char::is_control), "{rendered:?}");
         assert_eq!(
             rendered,
-            r"the sign-in failed with `access_denied\u{1b}[31m`: nope\u{1b}[31m\r\nfake"
+            r"the sign-in failed with `access_denied\u{1b}[31m`: nope\u{1b}[31m\r\n\u{202e}fake"
         );
     }
 
@@ -345,6 +368,7 @@ mod tests {
             Duration::from_secs(10),
             cap,
             header_timeout,
+            Duration::from_millis(250),
         ));
 
         // Open more idle connections than the cap without sending any bytes.

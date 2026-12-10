@@ -254,6 +254,33 @@ fn whoami_answers_from_local_files_alone() {
 }
 
 #[test]
+fn whoami_json_omits_session_for_legacy_profile() {
+    let sandbox = Sandbox::new();
+    sandbox.write_config(
+        "\
+[profile legacy]
+sso_start_url = https://corp.awsapps.com/start
+sso_region = us-west-2
+sso_account_id = 111122223333
+sso_role_name = ReadOnly
+",
+    );
+    let output = sandbox
+        .gac()
+        .args(["whoami", "--profile", "legacy", "--json"])
+        .assert()
+        .success();
+    let json: Value = serde_json::from_slice(&output.get_output().stdout).unwrap();
+    assert!(
+        json.get("session").is_none(),
+        "legacy profile should omit `session` in JSON: {json}"
+    );
+    assert_eq!(json["profile"], "legacy");
+    assert_eq!(json["accountId"], "111122223333");
+    assert_eq!(json["roleName"], "ReadOnly");
+}
+
+#[test]
 fn whoami_names_the_rule_that_picked_the_profile() {
     let sandbox = Sandbox::with_session();
     role_profiles_config(&sandbox);

@@ -37,12 +37,13 @@ pub async fn run(ctx: &Context, args: ListArgs) -> Result<()> {
 }
 
 fn table(accounts: &[Account]) -> String {
-    let rows: Vec<[&str; 3]> = accounts
+    let rows: Vec<[String; 3]> = accounts
         .iter()
         .flat_map(|a| {
+            let name = ui::sanitize_terminal(&a.name);
             a.roles
                 .iter()
-                .map(move |r| [a.id.as_str(), a.name.as_str(), r.as_str()])
+                .map(move |r| [a.id.to_string(), name.clone(), r.to_string()])
         })
         .collect();
     let header = ["ACCOUNT ID", "ACCOUNT NAME", "ROLE"];
@@ -55,7 +56,8 @@ fn table(accounts: &[Account]) -> String {
     };
     let (w0, w1) = (width(0), width(1));
     let mut out = String::new();
-    for row in std::iter::once(header).chain(rows.iter().copied()) {
+    let _ = writeln!(out, "{:<w0$}  {:<w1$}  {}", header[0], header[1], header[2]);
+    for row in &rows {
         let _ = writeln!(out, "{:<w0$}  {:<w1$}  {}", row[0], row[1], row[2]);
     }
     out

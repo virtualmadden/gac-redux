@@ -332,11 +332,14 @@ pub async fn logout(store: &impl TokenStore, session: &Session) -> Result<Logout
     Ok(outcome)
 }
 
+/// Maximum size of an AWS CLI role credential cache entry we will inspect during logout sweep.
+const MAX_ROLE_CACHE_BYTES: u64 = 64 * 1024;
+
 /// Deletes the role credentials the AWS CLI cached from SSO tokens, as `aws sso logout` does:
-/// every file in `dir` whose JSON has `"ProviderType": "sso"`, whichever session fetched it.
-/// Deleting the entry of a session that is still logged in only costs it one
-/// `GetRoleCredentials` call. Anything else (assume-role entries, the CLI's `session.db`) is left
-/// alone. Returns how many files were deleted.
+/// every regular `.json` file in `dir` whose JSON has `"ProviderType": "sso"`, whichever session
+/// fetched it. Deleting the entry of a session that is still logged in only costs it one
+/// `GetRoleCredentials` call. Anything else (assume-role entries, the CLI's `session.db`,
+/// symlinks, FIFOs, oversized files) is left alone. Returns how many files were deleted.
 pub fn sweep_role_credentials(dir: &Path) -> Result<usize> {
     let entries = match std::fs::read_dir(dir) {
         Ok(entries) => entries,
@@ -346,6 +349,15 @@ pub fn sweep_role_credentials(dir: &Path) -> Result<usize> {
     let mut deleted = 0;
     for entry in entries {
         let path = entry.map_err(|err| Error::io_at("read", dir, err))?.path();
+        if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
+            continue;
+        }
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if !meta.file_type().is_file() || meta.len() > MAX_ROLE_CACHE_BYTES {
+            continue;
+        }
         let Ok(bytes) = std::fs::read(&path) else {
             continue;
         };
@@ -359,4 +371,42 @@ pub fn sweep_role_credentials(dir: &Path) -> Result<usize> {
         }
     }
     Ok(deleted)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sweep_role_credentials_skips_non_json_oversized_and_symlinks() {
+        let dir = tempfile::tempdir().unwrap();
+        let sso = dir.path().join("sso.json");
+        let assume = dir.path().join("assume.json");
+        let non_json = dir.path().join("session.db");
+        let big = dir.path().join("big.json");
+        std::fs::write(&sso, r#"{"ProviderType":"sso"}"#).unwrap();
+        std::fs::write(&assume, r#"{"ProviderType":"assume-role"}"#).unwrap();
+        std::fs::write(&non_json, r#"{"ProviderType":"sso"}"#).unwrap();
+        let mut oversized = String::from(r#"{"ProviderType":"sso","pad":""#);
+        oversized.push_str(&"a".repeat(usize::try_from(MAX_ROLE_CACHE_BYTES + 64).unwrap()));
+        oversized.push_str("\"}");
+        std::fs::write(&big, oversized).unwrap();
+
+        #[cfg(unix)]
+        let link = {
+            let target = dir.path().join("outside.txt");
+            std::fs::write(&target, r#"{"ProviderType":"sso"}"#).unwrap();
+            let link = dir.path().join("link.json");
+            std::os::unix::fs::symlink(&target, &link).unwrap();
+            link
+        };
+
+        assert_eq!(sweep_role_credentials(dir.path()).unwrap(), 1);
+        assert!(!sso.exists());
+        assert!(assume.exists());
+        assert!(non_json.exists());
+        assert!(big.exists());
+        #[cfg(unix)]
+        assert!(std::fs::symlink_metadata(&link).is_ok());
+    }
 }

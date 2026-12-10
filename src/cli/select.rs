@@ -85,7 +85,7 @@ pub async fn run(ctx: &Context, args: SelectArgs) -> Result<()> {
 
     ui::notice(format!(
         "The default profile is now {} (account {}, session `{}`).",
-        chosen.label(),
+        ui::sanitize_terminal(&chosen.label()),
         chosen.account.id,
         chosen.session
     ));
@@ -210,7 +210,7 @@ fn pick(rows: &[Row], current: Option<&Section>, message: &str) -> Result<Row> {
         .map(|row| {
             let mut cells = vec![
                 row.account.id.to_string(),
-                row.account.name.clone(),
+                ui::sanitize_terminal(&row.account.name),
                 row.role.to_string(),
             ];
             if several_sessions {
