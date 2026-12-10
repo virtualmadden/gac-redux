@@ -29,7 +29,7 @@ pub async fn run(ctx: &Context, args: ConsoleArgs) -> Result<()> {
     let endpoint = federation::endpoint(&partition)?;
     let issuer = target.session.start_url.as_str();
     let creds = target.credentials(ctx).await?;
-    let url = match federation::signin_url(&endpoint, &creds, issuer, &destination) {
+    let url = match federation::signin_url(&endpoint, &creds, issuer, &destination).await {
         Ok(url) => url,
         // Cached credentials can be revoked before they expire, say by a permission set
         // change: fetch new ones and try once more.
@@ -38,6 +38,7 @@ pub async fn run(ctx: &Context, args: ConsoleArgs) -> Result<()> {
             target.forget_credentials(ctx)?;
             let creds = target.credentials(ctx).await?;
             federation::signin_url(&endpoint, &creds, issuer, &destination)
+                .await
                 .map_err(SigninError::into_error)?
         }
         Err(err) => return Err(err.into_error()),

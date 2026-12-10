@@ -17,7 +17,7 @@ use crate::domain::{AccountId, RoleName};
 use crate::error::Result;
 use crate::fsx::{self, ModePolicy};
 use crate::portal::Portal;
-use crate::secret::{self, SecretString};
+use crate::secret::{self, ExposeSecret, SecretString};
 
 /// botocore's `CachedCredentialFetcher` refreshes this long before expiry.
 pub const EXPIRY_WINDOW: SignedDuration = SignedDuration::from_mins(15);
@@ -29,6 +29,21 @@ pub struct RoleCredentials {
     pub secret_access_key: SecretString,
     pub session_token: SecretString,
     pub expiration: Timestamp,
+}
+
+impl RoleCredentials {
+    /// AWS access keys, secret keys and session tokens are non-empty printable ASCII with no
+    /// whitespace or control characters. Rejecting anything else keeps poisoned cache files or
+    /// rogue endpoints from injecting newlines or quotes into `gac env` shell output.
+    pub fn is_well_formed(&self) -> bool {
+        is_credential_token(&self.access_key_id)
+            && is_credential_token(self.secret_access_key.expose_secret())
+            && is_credential_token(self.session_token.expose_secret())
+    }
+}
+
+pub(crate) fn is_credential_token(value: &str) -> bool {
+    !value.is_empty() && value.bytes().all(|b| matches!(b, b'!'..=b'~'))
 }
 
 /// The AWS CLI's role credential cache, `~/.aws/cli/cache`.
@@ -101,12 +116,17 @@ impl RoleCache {
         if expiration.duration_since(now) < EXPIRY_WINDOW {
             return None;
         }
-        Some(RoleCredentials {
+        let creds = RoleCredentials {
             access_key_id: entry.credentials.access_key_id,
             secret_access_key: entry.credentials.secret_access_key,
             session_token: entry.credentials.session_token,
             expiration,
-        })
+        };
+        if !creds.is_well_formed() {
+            tracing::debug!(path = %path.display(), "ignoring a role cache entry with invalid credential characters");
+            return None;
+        }
+        Some(creds)
     }
 
     /// When the cached credentials expire, even inside the window `load` refuses them in.
@@ -222,5 +242,17 @@ mod tests {
         assert_eq!(cache.expiration("missing"), None);
         std::fs::write(dir.path().join("cache/bad.json"), "{").unwrap();
         assert!(cache.load("bad", now).is_none());
+
+        // Poisoned cache entries containing newlines or Unicode quotes are ignored.
+        for poisoned in ["bad\nline", "bad\u{2019};calc"] {
+            let bad = RoleCredentials {
+                access_key_id: "ASIAEXAMPLE".into(),
+                secret_access_key: poisoned.into(),
+                session_token: "token".into(),
+                expiration: creds.expiration,
+            };
+            cache.store("poison", &account, &bad).unwrap();
+            assert!(cache.load("poison", now).is_none(), "{poisoned:?}");
+        }
     }
 }

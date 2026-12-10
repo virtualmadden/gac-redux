@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use sha1::{Digest, Sha1};
 
 use crate::auth::botocore_json::{self, timestamp};
-use crate::auth::role::{EXPIRY_WINDOW, RoleCredentials};
+use crate::auth::role::{EXPIRY_WINDOW, RoleCredentials, is_credential_token};
 use crate::domain::{AccountId, Region, RoleName};
 use crate::error::{self, Error, Result};
 use crate::fsx::{self, ModePolicy};
@@ -64,6 +64,9 @@ impl FromStr for RoleArn {
             Error::usage(format!("`{s}` is not an IAM role ARN"))
                 .with_hint("use arn:aws:iam::ACCOUNT_ID:role/NAME")
         };
+        if s.bytes().any(|b| !b.is_ascii_graphic()) {
+            return Err(invalid());
+        }
         let mut parts = s.splitn(6, ':');
         let (Some("arn"), Some(partition), Some("iam"), Some(""), Some(account), Some(resource)) = (
             parts.next(),
@@ -75,9 +78,19 @@ impl FromStr for RoleArn {
         ) else {
             return Err(invalid());
         };
-        let name = resource.strip_prefix("role/").ok_or_else(invalid)?;
-        let name = name.rsplit('/').next().unwrap_or_default();
-        if partition.is_empty() {
+        if partition.is_empty()
+            || partition.starts_with('-')
+            || partition.ends_with('-')
+            || !partition
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        {
+            return Err(invalid());
+        }
+        let path_and_name = resource.strip_prefix("role/").ok_or_else(invalid)?;
+        let mut segments = path_and_name.split('/');
+        let name = segments.next_back().ok_or_else(invalid)?;
+        if segments.any(|seg| seg.is_empty() || seg.bytes().any(|b| b == b':')) {
             return Err(invalid());
         }
         Ok(Self {
@@ -183,12 +196,20 @@ impl AssumeCache {
         if expiration.duration_since(now) < EXPIRY_WINDOW {
             return None;
         }
-        Some(RoleCredentials {
+        let creds = RoleCredentials {
             access_key_id: entry.credentials.access_key_id,
             secret_access_key: entry.credentials.secret_access_key,
             session_token: entry.credentials.session_token,
             expiration,
-        })
+        };
+        if !creds.is_well_formed() {
+            tracing::debug!(
+                role = %step.role_arn,
+                "ignoring a cache entry with malformed credentials"
+            );
+            return None;
+        }
+        Some(creds)
     }
 
     fn store(&self, step: &AssumeRole, entry: &Entry) -> Result<()> {
@@ -274,6 +295,14 @@ async fn assume(step: &AssumeRole, source: &RoleCredentials, region: &Region) ->
     let creds = output
         .credentials
         .ok_or_else(|| Error::config("STS AssumeRole answered without credentials"))?;
+    if !is_credential_token(&creds.access_key_id)
+        || !is_credential_token(&creds.secret_access_key)
+        || !is_credential_token(&creds.session_token)
+    {
+        return Err(Error::config(
+            "STS AssumeRole answered with malformed credentials",
+        ));
+    }
     let expiration = Timestamp::from_second(creds.expiration.secs())
         .map_err(|_| Error::config("STS AssumeRole answered with an unreadable expiration"))?;
     Ok(Entry {
@@ -316,10 +345,33 @@ mod tests {
             "arn:aws:sts::111122223333:role/Deploy",
             "arn:aws:iam::12:role/Deploy",
             "arn::iam::111122223333:role/Deploy",
+            "arn:aws\ncredential_process=id:iam::111122223333:role/Deploy",
+            "arn:-aws:iam::111122223333:role/Deploy",
+            "arn:AWS:iam::111122223333:role/Deploy",
+            "arn:aws:iam::111122223333:role/teams\n[default]/Deploy",
+            "arn:aws:iam::111122223333:role/teams with space/Deploy",
+            "arn:aws:iam::111122223333:role//Deploy",
+            "arn:aws:iam::111122223333:role/a//Deploy",
+            "arn:aws:iam::111122223333:role/Deploy/",
+            "arn:aws:iam::111122223333:role/a:b/Deploy",
             "Deploy",
         ] {
             assert!(bad.parse::<RoleArn>().is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn ignores_poisoned_cached_credentials() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = AssumeCache::new(dir.path());
+        let step = step("arn:aws:iam::111122223333:role/Deploy");
+        let now: Timestamp = "2026-11-06T12:00:00Z".parse().unwrap();
+        std::fs::write(
+            dir.path().join(format!("{}.json", step.cache_key())),
+            r#"{"Credentials": {"AccessKeyId": "ASIA\nid", "SecretAccessKey": "s", "SessionToken": "t", "Expiration": "2026-11-06T13:00:00+00:00"}}"#,
+        )
+        .unwrap();
+        assert!(cache.load(&step, now).is_none());
     }
 
     #[test]

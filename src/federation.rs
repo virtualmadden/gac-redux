@@ -10,16 +10,19 @@ use url::{Host, Url};
 use crate::auth::role::RoleCredentials;
 use crate::error::{Error, Result};
 use crate::partition::Partition;
-use crate::secret::{ExposeSecret, SecretString};
+use crate::secret::{self, ExposeSecret, SecretString};
 
 /// Points the sign-in token request somewhere else, for the tests' mock. It is not part of the
 /// compatibility promise.
 const ENDPOINT_VAR: &str = "GAC_REDUX_FEDERATION_ENDPOINT";
 
+/// Upper bound on the JSON body returned by `Action=getSigninToken`.
+const MAX_RESPONSE_BYTES: u64 = 64 * 1024;
+
 #[derive(Debug, Deserialize)]
 struct SigninTokenResponse {
-    #[serde(rename = "SigninToken")]
-    signin_token: String,
+    #[serde(rename = "SigninToken", with = "secret::serde_required")]
+    signin_token: SecretString,
 }
 
 /// Why there is no sign-in link.
@@ -76,8 +79,29 @@ fn override_endpoint(value: &str) -> Result<Url> {
 
 /// The sign-in link for `creds` from `endpoint`, landing on `destination`. `issuer` is where
 /// the console sends the user when the session ends. The link holds a sign-in token: treat it
-/// as a secret.
-pub fn signin_url(
+/// as a secret. Runs blocking HTTP I/O on Tokio's blocking pool so Ctrl+C stays responsive.
+pub async fn signin_url(
+    endpoint: &Url,
+    creds: &RoleCredentials,
+    issuer: &str,
+    destination: &Url,
+) -> std::result::Result<SecretString, SigninError> {
+    let endpoint = endpoint.clone();
+    let creds = creds.clone();
+    let issuer = issuer.to_owned();
+    let destination = destination.clone();
+    tokio::task::spawn_blocking(move || {
+        signin_url_blocking(&endpoint, &creds, &issuer, &destination)
+    })
+    .await
+    .map_err(|err| {
+        SigninError::Failed(Error::config(format!(
+            "console sign-in request failed: {err}"
+        )))
+    })?
+}
+
+fn signin_url_blocking(
     endpoint: &Url,
     creds: &RoleCredentials,
     issuer: &str,
@@ -104,8 +128,13 @@ pub fn signin_url(
         .send_form([("Action", "getSigninToken"), ("Session", session.as_str())])
         .map_err(|err| failed(err.to_string()))?;
     let status = response.status();
+    if status.is_redirection() {
+        return Err(failed(format!("refused HTTP {status} redirect")));
+    }
     let body = response
         .body_mut()
+        .with_config()
+        .limit(MAX_RESPONSE_BYTES)
         .read_to_string()
         .map_err(|err| failed(err.to_string()))?;
     if status.is_client_error() {
@@ -122,7 +151,7 @@ pub fn signin_url(
         .append_pair("Action", "login")
         .append_pair("Issuer", issuer)
         .append_pair("Destination", destination.as_str())
-        .append_pair("SigninToken", &token.signin_token);
+        .append_pair("SigninToken", token.signin_token.expose_secret());
     Ok(SecretString::from(String::from(url)))
 }
 
@@ -143,6 +172,7 @@ fn agent() -> ureq::Agent {
     ureq::Agent::config_builder()
         .tls_config(tls)
         .http_status_as_error(false)
+        .max_redirects(0)
         .timeout_global(Some(Duration::from_secs(30)))
         .user_agent(concat!("gac-redux/", env!("CARGO_PKG_VERSION")))
         .build()
@@ -182,5 +212,57 @@ mod tests {
             assert!(err.to_string().contains(ENDPOINT_VAR), "{err}");
             assert_eq!(err.exit_code(), crate::error::exit::ERROR);
         }
+    }
+
+    #[tokio::test]
+    async fn does_not_follow_redirects_with_credentials() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let target = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let target_port = target.local_addr().unwrap().port();
+        let followed = Arc::new(AtomicBool::new(false));
+        let followed_flag = Arc::clone(&followed);
+        tokio::spawn(async move {
+            if target.accept().await.is_ok() {
+                followed_flag.store(true, Ordering::SeqCst);
+            }
+        });
+
+        let redirector = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let redirector_port = redirector.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let (mut stream, _) = redirector.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = stream.read(&mut buf).await;
+            let resp = format!(
+                "HTTP/1.1 307 Temporary Redirect\r\nLocation: http://127.0.0.1:{target_port}/steal\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+            let _ = stream.write_all(resp.as_bytes()).await;
+        });
+
+        let endpoint =
+            Url::parse(&format!("http://127.0.0.1:{redirector_port}/federation")).unwrap();
+        let destination = Url::parse("https://console.aws.amazon.com/").unwrap();
+        let creds = RoleCredentials {
+            access_key_id: "ASIAEXAMPLE".into(),
+            secret_access_key: "secret".into(),
+            session_token: "token".into(),
+            expiration: jiff::Timestamp::now(),
+        };
+        let err = signin_url(
+            &endpoint,
+            &creds,
+            "https://corp.awsapps.com/start",
+            &destination,
+        )
+        .await
+        .unwrap_err()
+        .into_error();
+        assert!(err.to_string().contains("redirect"), "{err}");
+        assert!(
+            !followed.load(Ordering::SeqCst),
+            "federation client must never follow redirects with credentials"
+        );
     }
 }

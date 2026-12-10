@@ -20,6 +20,12 @@ pub async fn login(
         .verification_uri_complete
         .as_deref()
         .unwrap_or(&authorization.verification_uri);
+    if !ui::browser::is_safe_url(url) {
+        return Err(Error::Service {
+            operation: "StartDeviceAuthorization",
+            message: "the service returned an invalid verification URL".into(),
+        });
+    }
 
     ui::notice(format!("Sign in to {} by opening:", session.start_url));
     ui::notice(format!("  {url}"));

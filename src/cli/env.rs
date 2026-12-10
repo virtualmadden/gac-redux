@@ -7,7 +7,7 @@ use crate::cli::context::Context;
 use crate::cli::exec;
 use crate::cli::target;
 use crate::domain::Region;
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::ui;
 
 /// The variables `--unset` clears: the ones that carry the credentials.
@@ -45,19 +45,26 @@ pub async fn run(ctx: &Context, args: EnvArgs) -> Result<()> {
         let creds = target.credentials(ctx).await?;
         exec::variables(&target, &creds, region.as_ref())
     };
-    ui::output(render(args.format, &vars))
+    ui::output(render(args.format, &vars)?)
 }
 
-fn render(format: Format, vars: &[(&str, Option<String>)]) -> String {
+fn render(format: Format, vars: &[(&str, Option<String>)]) -> Result<String> {
     if format == Format::Json {
         let object: serde_json::Map<String, serde_json::Value> = vars
             .iter()
             .map(|(name, value)| ((*name).to_owned(), value.clone().into()))
             .collect();
-        return ui::json(&object);
+        return Ok(ui::json(&object));
     }
     let mut out = String::new();
     for (name, value) in vars {
+        if let Some(value) = value
+            && value.chars().any(|c| matches!(c, '\r' | '\n' | '\0'))
+        {
+            return Err(Error::config(format!(
+                "refusing to print {name}: value contains a line break or NUL byte"
+            )));
+        }
         let line = match (format, value) {
             (Format::Sh, Some(value)) => format!("export {name}={}", sh_quote(value)),
             (Format::Sh, None) => format!("unset {name}"),
@@ -74,7 +81,7 @@ fn render(format: Format, vars: &[(&str, Option<String>)]) -> String {
         out.push_str(&line);
         out.push('\n');
     }
-    out
+    Ok(out)
 }
 
 /// POSIX single quotes: nothing inside is special, and `'` is written as `'\''`.
@@ -87,9 +94,19 @@ fn fish_quote(value: &str) -> String {
     format!("'{}'", value.replace('\\', r"\\").replace('\'', r"\'"))
 }
 
-/// PowerShell verbatim strings: `'` is doubled.
+/// PowerShell verbatim strings: ASCII `'` and all four Unicode single-quote variants that
+/// PowerShell's lexer treats as string delimiters are doubled.
 fn powershell_quote(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "''"))
+    let mut out = String::with_capacity(value.len() + 2);
+    out.push('\'');
+    for ch in value.chars() {
+        out.push(ch);
+        if matches!(ch, '\'' | '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}') {
+            out.push(ch);
+        }
+    }
+    out.push('\'');
+    out
 }
 
 #[cfg(test)]
@@ -106,27 +123,40 @@ mod tests {
 
     #[test]
     fn renders_every_format() {
-        insta::assert_snapshot!(render(Format::Sh, &vars()), @r#"
+        insta::assert_snapshot!(render(Format::Sh, &vars()).unwrap(), @r#"
         export AWS_ACCESS_KEY_ID='ASIAEXAMPLE'
         export AWS_SECRET_ACCESS_KEY='a/b+c=d'\''e\f'
         unset AWS_PROFILE
         "#);
-        insta::assert_snapshot!(render(Format::Fish, &vars()), @r"
+        insta::assert_snapshot!(render(Format::Fish, &vars()).unwrap(), @r"
         set -gx AWS_ACCESS_KEY_ID 'ASIAEXAMPLE'
         set -gx AWS_SECRET_ACCESS_KEY 'a/b+c=d\'e\\f'
         set -e AWS_PROFILE
         ");
-        insta::assert_snapshot!(render(Format::Powershell, &vars()), @r"
+        insta::assert_snapshot!(render(Format::Powershell, &vars()).unwrap(), @r"
         $env:AWS_ACCESS_KEY_ID = 'ASIAEXAMPLE'
         $env:AWS_SECRET_ACCESS_KEY = 'a/b+c=d''e\f'
         Remove-Item -Path Env:AWS_PROFILE -ErrorAction SilentlyContinue
         ");
-        insta::assert_snapshot!(render(Format::Json, &vars()), @r#"
+        insta::assert_snapshot!(render(Format::Json, &vars()).unwrap(), @r#"
         {
           "AWS_ACCESS_KEY_ID": "ASIAEXAMPLE",
           "AWS_PROFILE": null,
           "AWS_SECRET_ACCESS_KEY": "a/b+c=d'e\\f"
         }
         "#);
+    }
+
+    #[test]
+    fn powershell_escapes_unicode_single_quotes_and_shell_rejects_newlines() {
+        assert_eq!(
+            powershell_quote("a'b\u{2018}c\u{2019}d\u{201A}e\u{201B}f"),
+            "'a''b\u{2018}\u{2018}c\u{2019}\u{2019}d\u{201A}\u{201A}e\u{201B}\u{201B}f'"
+        );
+        let bad = vec![("AWS_SESSION_TOKEN", Some("a\nWrite-Host pwn".into()))];
+        for format in [Format::Sh, Format::Fish, Format::Powershell] {
+            assert!(render(format, &bad).is_err(), "{format:?}");
+        }
+        assert!(render(Format::Json, &bad).is_ok());
     }
 }
