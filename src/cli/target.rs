@@ -422,14 +422,30 @@ pub fn find(rows: &[Row], target: &str) -> Result<Row> {
             Error::usage(format!("no account and role match `{target}`"))
                 .with_hint("run `gac list` to see them, and pass ACCOUNT/ROLE"),
         ),
-        many => Err(Error::usage(format!(
-            "`{target}` matches in more than one session: {}",
-            many.iter()
-                .map(|row| row.session.as_str())
-                .collect::<Vec<_>>()
-                .join(", ")
-        ))
-        .with_hint("pass --session NAME as well")),
+        many => {
+            let mut sessions: Vec<&str> = many.iter().map(|row| row.session.as_str()).collect();
+            sessions.sort_unstable();
+            sessions.dedup();
+            if sessions.len() > 1 {
+                Err(Error::usage(format!(
+                    "`{target}` matches in more than one session: {}",
+                    sessions.join(", ")
+                ))
+                .with_hint("pass --session NAME as well"))
+            } else {
+                let ids: Vec<&str> = many.iter().map(|row| row.account.id.as_str()).collect();
+                let first = many[0];
+                Err(Error::usage(format!(
+                    "`{target}` matches more than one account in session `{}`: {}",
+                    first.session,
+                    ids.join(", ")
+                ))
+                .with_hint(format!(
+                    "pass ACCOUNT_ID/ROLE instead, e.g. `{}/{}`",
+                    first.account.id, first.role
+                )))
+            }
+        }
     }
 }
 
@@ -470,6 +486,21 @@ mod tests {
         );
         let ambiguous = find(&rows, "Payments Prod/ReadOnly").unwrap_err();
         assert!(ambiguous.to_string().contains("corp, other"));
+        assert!(
+            ambiguous
+                .hint()
+                .unwrap()
+                .contains("pass --session NAME as well")
+        );
+
+        let same_session = [
+            row("corp", "111122223333", "Payments Prod", "ReadOnly"),
+            row("corp", "777788889999", "payments-prod", "ReadOnly"),
+        ];
+        let dup = find(&same_session, "payments-prod/ReadOnly").unwrap_err();
+        assert!(dup.to_string().contains("111122223333, 777788889999"));
+        assert!(dup.hint().unwrap().contains("111122223333/ReadOnly"));
+
         assert!(find(&rows, "nope/ReadOnly").is_err());
     }
 }

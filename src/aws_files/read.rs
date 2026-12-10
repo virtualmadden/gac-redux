@@ -108,12 +108,6 @@ impl AwsFiles {
         self.config.get_profile(name)
     }
 
-    pub fn credentials_profile_names(&self) -> Vec<&str> {
-        let mut names: Vec<&str> = self.credentials.profiles().collect();
-        names.sort_unstable();
-        names
-    }
-
     pub fn credentials_profile(&self, name: &str) -> Option<&Profile> {
         self.credentials.get_profile(name)
     }
@@ -228,7 +222,7 @@ sso_region = us-east-1
         assert_eq!(corp.region.as_str(), "us-east-1");
         assert_eq!(corp.scopes, ["sso:account:access"]);
         assert_eq!(files.config_profile_names(), ["default", "dev", "legacy"]);
-        assert_eq!(files.credentials_profile_names(), ["dev"]);
+        assert!(files.credentials_profile("dev").is_some());
         assert!(
             files
                 .config_profile("dev")

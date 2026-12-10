@@ -152,3 +152,51 @@ fn verbose_output_never_contains_a_secret() {
     );
     assert_no_secrets(&transcript, &sandbox.mock.secrets(), "-vv output");
 }
+
+#[test]
+fn invalid_env_session_does_not_break_unrelated_commands_and_typed_session_rejects_misuse() {
+    let sandbox = Sandbox::with_session();
+    sandbox
+        .gac()
+        .env("GAC_REDUX_SESSION", "bad session name")
+        .args(["env", "--unset"])
+        .assert()
+        .success();
+    sandbox
+        .gac()
+        .env("GAC_REDUX_SESSION", "bad session name")
+        .arg("doctor")
+        .assert()
+        .success();
+    sandbox
+        .gac()
+        .env("GAC_REDUX_SESSION", "bad session name")
+        .arg("status")
+        .assert()
+        .success();
+
+    sandbox
+        .gac()
+        .args(["whoami", "--session", "corp"])
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains("does not take --session"));
+    sandbox
+        .gac()
+        .args(["status", "--session", "corp"])
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains("does not take --session"));
+    sandbox
+        .gac()
+        .args(["doctor", "--session", "corp"])
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains("does not take --session"));
+    sandbox
+        .gac()
+        .args(["env", "--unset", "--session", "corp"])
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains("--unset"));
+}

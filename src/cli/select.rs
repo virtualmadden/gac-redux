@@ -96,7 +96,12 @@ pub async fn run(ctx: &Context, args: SelectArgs) -> Result<()> {
             ));
         }
     }
-    if let Some(env) = ctx.env_session().filter(|env| **env != chosen.session) {
+    if let Some(env) = ctx
+        .env_session()
+        .ok()
+        .flatten()
+        .filter(|env| *env != chosen.session)
+    {
         ui::warn(format!(
             "GAC_REDUX_SESSION={env} is set, so gac commands still use session `{env}`"
         ));

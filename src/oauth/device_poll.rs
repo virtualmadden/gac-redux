@@ -26,6 +26,10 @@ pub enum PollError<E> {
     Failed(E),
 }
 
+/// Upper bound on how long a device-code authorization may wait, guarding against malformed
+/// server responses overflowing `Instant`.
+const MAX_EXPIRES_IN: Duration = Duration::from_hours(24);
+
 /// Polls `attempt` every `interval` until it is ready, fails, or `expires_in` passes.
 pub async fn poll<T, E, F, Fut>(
     interval: Duration,
@@ -36,21 +40,28 @@ where
     F: FnMut() -> Fut,
     Fut: Future<Output = Result<Poll<T>, E>>,
 {
-    let deadline = tokio::time::Instant::now() + expires_in;
+    let Some(deadline) = tokio::time::Instant::now().checked_add(expires_in.min(MAX_EXPIRES_IN))
+    else {
+        return Err(PollError::Expired);
+    };
     let mut interval = if interval.is_zero() {
         DEFAULT_INTERVAL
     } else {
         interval
     };
     loop {
-        tokio::time::sleep(interval).await;
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            return Err(PollError::Expired);
+        }
+        tokio::time::sleep(interval.min(remaining)).await;
         if tokio::time::Instant::now() >= deadline {
             return Err(PollError::Expired);
         }
         match attempt().await.map_err(PollError::Failed)? {
             Poll::Ready(value) => return Ok(value),
             Poll::Pending => {}
-            Poll::SlowDown => interval += SLOW_DOWN_STEP,
+            Poll::SlowDown => interval = interval.saturating_add(SLOW_DOWN_STEP),
             Poll::Expired => return Err(PollError::Expired),
         }
     }
@@ -80,11 +91,13 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn stops_at_the_deadline() {
+        let start = tokio::time::Instant::now();
         let result = poll(Duration::from_secs(2), Duration::from_secs(5), || async {
             Ok::<Poll<()>, ()>(Poll::Pending)
         })
         .await;
         assert!(matches!(result, Err(PollError::Expired)));
+        assert_eq!(start.elapsed(), Duration::from_secs(5));
     }
 
     #[tokio::test(start_paused = true)]

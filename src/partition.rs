@@ -42,9 +42,20 @@ impl Partition {
     /// (`s3/home`), else the console home. A region is added unless the page names one.
     pub fn destination(&self, destination: Option<&str>, region: Option<&Region>) -> Result<Url> {
         let mut url = match destination {
-            Some(full) if full.starts_with("https://") => Url::parse(full).map_err(|err| {
-                Error::usage(format!("--destination `{full}` is not a URL: {err}"))
-            })?,
+            Some(full)
+                if full
+                    .get(..8)
+                    .is_some_and(|prefix| prefix.eq_ignore_ascii_case("https://")) =>
+            {
+                Url::parse(full).map_err(|err| {
+                    Error::usage(format!("--destination `{full}` is not a URL: {err}"))
+                })?
+            }
+            Some(other) if other.contains("://") => {
+                return Err(Error::usage(format!(
+                    "--destination `{other}` must be a console path or an https:// URL"
+                )));
+            }
             Some(path) => Url::parse(&format!(
                 "{}/{}",
                 self.console,
@@ -115,6 +126,14 @@ mod tests {
             "https://console.aws.amazon.com/ec2/home?region=us-east-2#Instances:",
             "a page that names its region keeps it"
         );
+        assert_eq!(
+            page(Some("HTTPS://console.aws.amazon.com/s3/home"), None),
+            "https://console.aws.amazon.com/s3/home"
+        );
         assert!(aws.destination(Some("https://"), None).is_err());
+        assert!(
+            aws.destination(Some("http://console.aws.amazon.com/s3/home"), None)
+                .is_err()
+        );
     }
 }

@@ -39,7 +39,17 @@ pub async fn login(
     }
     ui::notice("Waiting for approval...");
 
-    let interval = authorization.interval.unsigned_abs();
+    if authorization.expires_in.is_negative() || authorization.expires_in.is_zero() {
+        return Err(
+            Error::login("the device code expired before it was approved")
+                .with_hint("run the login again"),
+        );
+    }
+    let interval = if authorization.interval.is_positive() {
+        authorization.interval.unsigned_abs()
+    } else {
+        std::time::Duration::ZERO
+    };
     let expires_in = authorization.expires_in.unsigned_abs();
     device_poll::poll(interval, expires_in, || {
         oidc.poll_device_token(client, &authorization.device_code)

@@ -164,7 +164,7 @@ pub fn scan(content: &str) -> Result<Vec<Block>, MarkerError> {
 }
 
 fn parse_header(rest: &str) -> Option<Header> {
-    let mut tokens = rest.split(' ').filter(|t| !t.is_empty());
+    let mut tokens = rest.split_ascii_whitespace();
     let session = decode(tokens.next()?.strip_prefix("session=")?)?;
     if session.is_empty() {
         return None;
@@ -172,6 +172,9 @@ fn parse_header(rest: &str) -> Option<Header> {
     let settings = tokens
         .map(|token| {
             let (key, value) = token.split_once('=')?;
+            if key.is_empty() || key == "session" {
+                return None;
+            }
             Some((key.to_owned(), decode(value)?))
         })
         .collect::<Option<Vec<_>>>()?;
@@ -351,6 +354,14 @@ mod tests {
         ));
         assert!(matches!(
             scan("# BEGIN gac-redux sync nosession\n").unwrap_err(),
+            MarkerError::BadBegin { .. }
+        ));
+        assert!(matches!(
+            scan("# BEGIN gac-redux sync session=a session=b\n").unwrap_err(),
+            MarkerError::BadBegin { .. }
+        ));
+        assert!(matches!(
+            scan("# BEGIN gac-redux sync session=a =val\n").unwrap_err(),
             MarkerError::BadBegin { .. }
         ));
     }

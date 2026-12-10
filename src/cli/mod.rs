@@ -440,6 +440,7 @@ impl Command {
             Command::Env(EnvArgs {
                 profile: Some(_), ..
             }) => Some(("env", "--profile <NAME>")),
+            Command::Env(EnvArgs { unset: true, .. }) => Some(("env", "--unset")),
             Command::Console(ConsoleArgs {
                 profile: Some(_), ..
             }) => Some(("console", "--profile <NAME>")),
@@ -450,6 +451,24 @@ impl Command {
 
 async fn dispatch(cli: Cli) -> Result<()> {
     let ctx = Context::new(cli.session.as_deref(), cli.no_input)?;
+    if ctx.typed_session().is_some() {
+        match &cli.command {
+            Command::Whoami(_) => {
+                return Err(Error::usage("`gac whoami` does not take --session").with_hint(
+                    "it reports the active profile; pass --profile NAME to inspect another profile",
+                ));
+            }
+            Command::Status(_) => {
+                return Err(Error::usage("`gac status` does not take --session")
+                    .with_hint("gac status always shows every configured session"));
+            }
+            Command::Doctor(_) => {
+                return Err(Error::usage("`gac doctor` does not take --session")
+                    .with_hint("gac doctor always checks every configured session"));
+            }
+            _ => {}
+        }
+    }
     match cli.command {
         Command::Setup(args) => setup::run(&ctx, args).await,
         Command::Login(args) => login::run(&ctx, args).await,
@@ -495,7 +514,10 @@ fn init_tracing(verbose: u8) {
 /// print raw requests and responses, which carry tokens and credentials, so it is dropped
 /// whatever `GAC_REDUX_LOG` asks for. gac's own trace output never holds a secret.
 fn is_raw_dependency_trace(meta: &tracing::Metadata<'_>) -> bool {
-    *meta.level() == tracing::Level::TRACE && !meta.target().starts_with("gac_redux")
+    let target = meta.target();
+    *meta.level() == tracing::Level::TRACE
+        && target != "gac_redux"
+        && !target.starts_with("gac_redux::")
 }
 
 #[cfg(test)]
