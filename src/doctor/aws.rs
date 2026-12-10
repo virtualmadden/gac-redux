@@ -512,7 +512,6 @@ sso_region = us-east-1
             userprofile_var: None,
             now: Timestamp::now(),
             refresh_failures: &BTreeMap::new(),
-            old_vars: Vec::new(),
         })
         .report;
         assert!(
