@@ -233,12 +233,36 @@ mod tests {
         let redirector_port = redirector.local_addr().unwrap().port();
         tokio::spawn(async move {
             let (mut stream, _) = redirector.accept().await.unwrap();
-            let mut buf = [0u8; 4096];
-            let _ = stream.read(&mut buf).await;
+            let mut req = Vec::new();
+            let mut chunk = [0u8; 1024];
+            let mut body_end = None;
+            while body_end.is_none_or(|end| req.len() < end) {
+                let n = stream.read(&mut chunk).await.unwrap_or(0);
+                if n == 0 {
+                    break;
+                }
+                req.extend_from_slice(&chunk[..n]);
+                if body_end.is_none()
+                    && let Some(pos) = req.windows(4).position(|w| w == b"\r\n\r\n")
+                {
+                    let headers = String::from_utf8_lossy(&req[..pos]);
+                    let content_len = headers
+                        .lines()
+                        .find_map(|line| {
+                            let (k, v) = line.split_once(':')?;
+                            k.eq_ignore_ascii_case("content-length")
+                                .then(|| v.trim().parse::<usize>().ok())
+                                .flatten()
+                        })
+                        .unwrap_or(0);
+                    body_end = Some(pos + 4 + content_len);
+                }
+            }
             let resp = format!(
                 "HTTP/1.1 307 Temporary Redirect\r\nLocation: http://127.0.0.1:{target_port}/steal\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
             );
             let _ = stream.write_all(resp.as_bytes()).await;
+            let _ = stream.shutdown().await;
         });
 
         let endpoint =
