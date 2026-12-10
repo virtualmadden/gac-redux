@@ -31,7 +31,7 @@ pub async fn login(
     ui::notice(format!("  {url}"));
     ui::notice(format!(
         "and confirm that the page shows the code {}",
-        authorization.user_code
+        ui::sanitize_terminal(&authorization.user_code)
     ));
     ui::notice("Only approve a code you requested yourself.");
     if options.open_browser {

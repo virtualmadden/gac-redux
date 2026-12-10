@@ -107,6 +107,8 @@ fn man_writes_a_page_per_command() {
         "GAC_REDUX_SESSION",
         ".SH FILES",
         ".SH \"EXIT STATUS\"",
+        "126",
+        "127",
         &version,
     ] {
         assert!(root.contains(needle), "no `{needle}` in gac.1:\n{root}");

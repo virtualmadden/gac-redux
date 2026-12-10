@@ -87,7 +87,7 @@ These outputs are stable:
 |---|---|
 | `profile` | The profile AWS tools use; `default` for `[default]` |
 | `source` | What picked it: `--profile`, `AWS_PROFILE`, `AWS_DEFAULT_PROFILE` or `[default]` |
-| `session`, `accountId`, `accountName`, `roleName` | The role the profile ends up as. `accountName` comes from the last listing |
+| `session`, `accountId`, `accountName`, `roleName` | The role the profile ends up as. `session` is omitted for a legacy profile with an inline `sso_start_url`; `accountName` comes from the last listing |
 | `ssoRole` | For a chained profile, the SSO role the chain starts from: `accountId`, `roleName` |
 | `chain` | For a chained profile, the role ARNs it assumes in turn |
 | `region`, `regionSource` | The region, and where it comes from: `AWS_REGION`, `AWS_DEFAULT_REGION` or `profile` |

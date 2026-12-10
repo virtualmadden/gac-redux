@@ -378,9 +378,25 @@ pub struct FileLock {
 
 impl FileLock {
     /// Waits for the lock, polling so a stuck holder surfaces as an error instead of a hang.
+    /// Refuses to follow a symlink or lock a non-regular file.
     pub async fn acquire(path: &Path, timeout: Duration) -> Result<Self> {
         if let Some(dir) = path.parent() {
             ensure_private_dir(dir)?;
+        }
+        match fs::symlink_metadata(path) {
+            Ok(meta) if !meta.file_type().is_file() => {
+                return Err(Error::io_at(
+                    "open lock file",
+                    path,
+                    io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "lock path is not a regular file",
+                    ),
+                ));
+            }
+            Ok(_) => {}
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+            Err(err) => return Err(Error::io_at("inspect lock file", path, err)),
         }
         let mut options = OpenOptions::new();
         options.read(true).write(true).create(true).truncate(false);
@@ -392,6 +408,29 @@ impl FileLock {
         let file = options
             .open(path)
             .map_err(|err| Error::io_at("open lock file", path, err))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let opened = file
+                .metadata()
+                .map_err(|err| Error::io_at("inspect lock file", path, err))?;
+            let on_disk = fs::symlink_metadata(path)
+                .map_err(|err| Error::io_at("inspect lock file", path, err))?;
+            if !opened.file_type().is_file()
+                || !on_disk.file_type().is_file()
+                || opened.dev() != on_disk.dev()
+                || opened.ino() != on_disk.ino()
+            {
+                return Err(Error::io_at(
+                    "open lock file",
+                    path,
+                    io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "lock path changed or is not a regular file",
+                    ),
+                ));
+            }
+        }
 
         let deadline = tokio::time::Instant::now() + timeout;
         loop {
@@ -526,6 +565,20 @@ mod tests {
         FileLock::acquire(&path, Duration::from_secs(1))
             .await
             .unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn lock_refuses_symlinks() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("target");
+        fs::write(&target, "untouched").unwrap();
+        let link = dir.path().join("x.lock");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let err = FileLock::acquire(&link, Duration::from_secs(1))
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("open lock file"), "{err}");
     }
 
     #[test]

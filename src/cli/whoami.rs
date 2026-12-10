@@ -22,7 +22,9 @@ struct Whoami {
     profile: String,
     /// `--profile`, `AWS_PROFILE`, `AWS_DEFAULT_PROFILE` or `[default]`.
     source: &'static str,
-    session: String,
+    /// The `[sso-session]` name; omitted for a legacy profile with an inline `sso_start_url`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    session: Option<String>,
     account_id: String,
     /// From the last listing, when there is one.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -107,10 +109,7 @@ fn describe(ctx: &Context, target: &RoleTarget, now: Timestamp) -> Whoami {
     Whoami {
         profile: target.profile.clone().unwrap_or_default(),
         source: target.source.as_str(),
-        session: target
-            .session
-            .name()
-            .map_or_else(|| target.session.label(), ToString::to_string),
+        session: target.session.name().map(ToString::to_string),
         account_id: target.final_account().to_string(),
         account_name,
         role_name: target.final_role().to_string(),
@@ -144,11 +143,17 @@ fn render(whoami: &Whoami, target: &RoleTarget, now: Timestamp) -> String {
             source => format!("{} (from {})", whoami.profile, source.as_str()),
         },
     );
-    line("session", whoami.session.clone());
+    line(
+        "session",
+        whoami
+            .session
+            .as_deref()
+            .map_or_else(|| target.session.label(), str::to_owned),
+    );
     line(
         "account",
         match &whoami.account_name {
-            Some(name) => format!("{} ({name})", whoami.account_id),
+            Some(name) => format!("{} ({})", whoami.account_id, ui::sanitize_terminal(name)),
             None => whoami.account_id.clone(),
         },
     );

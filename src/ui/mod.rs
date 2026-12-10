@@ -43,3 +43,38 @@ pub fn json(value: &impl Serialize) -> String {
     json.push('\n');
     json
 }
+
+/// Escapes control characters and Unicode bidirectional formatting overrides so remote strings
+/// (account names, device codes, OAuth/AWS errors) cannot spoof or inject into terminal output.
+pub fn sanitize_terminal(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        if ch.is_control() || is_bidi_control(ch) {
+            out.extend(ch.escape_debug());
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+fn is_bidi_control(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sanitize_terminal_escapes_controls_and_bidi_overrides() {
+        assert_eq!(sanitize_terminal("payments-prod"), "payments-prod");
+        assert_eq!(
+            sanitize_terminal("prod\x1b[31m\r\n\u{202E}evil\u{2066}"),
+            r"prod\u{1b}[31m\r\n\u{202e}evil\u{2066}"
+        );
+    }
+}

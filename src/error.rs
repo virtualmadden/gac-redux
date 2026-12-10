@@ -3,7 +3,9 @@
 use std::io;
 use std::path::Path;
 
-use aws_sdk_ssooidc::error::{DisplayErrorContext, ProvideErrorMetadata, SdkError};
+use aws_sdk_ssooidc::error::{ProvideErrorMetadata, SdkError};
+
+use crate::ui;
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
@@ -157,7 +159,8 @@ impl Error {
 }
 
 /// Converts an SDK error into [`Error::Service`], keeping the service's error code and message,
-/// or into [`Error::Unreachable`] when the request never got an answer.
+/// or into [`Error::Unreachable`] when the request never got an answer. Never formats raw HTTP
+/// response bodies so secrets in a malformed response cannot leak to stderr.
 pub(crate) fn service<E, R>(operation: &'static str, err: &SdkError<E, R>) -> Error
 where
     E: ProvideErrorMetadata + std::error::Error + 'static,
@@ -175,13 +178,57 @@ where
         }
         return Error::Unreachable {
             operation,
-            reason: cause.to_string(),
+            reason: ui::sanitize_terminal(&cause.to_string()),
         };
     }
     let message = match (err.code(), err.message()) {
-        (Some(code), Some(message)) => format!("{code}: {message}"),
-        (Some(code), None) => code.to_owned(),
-        _ => DisplayErrorContext(err).to_string(),
+        (Some(code), Some(message)) => format!(
+            "{}: {}",
+            ui::sanitize_terminal(code),
+            ui::sanitize_terminal(message)
+        ),
+        (Some(code), None) => ui::sanitize_terminal(code),
+        (None, Some(message)) => ui::sanitize_terminal(message),
+        (None, None) => match err {
+            SdkError::ResponseError(_) => "the service returned an unreadable response".to_owned(),
+            SdkError::ConstructionFailure(_) => "could not build the request".to_owned(),
+            _ => "the service returned an error".to_owned(),
+        },
     };
     Error::Service { operation, message }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Debug)]
+    struct DummyErr;
+
+    impl std::fmt::Display for DummyErr {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("dummy")
+        }
+    }
+
+    impl std::error::Error for DummyErr {}
+
+    impl ProvideErrorMetadata for DummyErr {
+        fn meta(&self) -> &aws_sdk_ssooidc::error::ErrorMetadata {
+            static META: std::sync::OnceLock<aws_sdk_ssooidc::error::ErrorMetadata> =
+                std::sync::OnceLock::new();
+            META.get_or_init(|| aws_sdk_ssooidc::error::ErrorMetadata::builder().build())
+        }
+    }
+
+    #[test]
+    fn service_error_never_leaks_raw_response_body() {
+        let raw = "Bearer super-secret-access-token-12345";
+        let sdk_err: SdkError<DummyErr, &str> =
+            SdkError::response_error(io::Error::other("bad json"), raw);
+        let err = service("CreateToken", &sdk_err);
+        let rendered = err.to_string();
+        assert!(!rendered.contains("super-secret"), "{rendered}");
+        assert!(rendered.contains("unreadable response"), "{rendered}");
+    }
 }

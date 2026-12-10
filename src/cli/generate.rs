@@ -118,6 +118,11 @@ fn reference() -> Roff {
                 "3",
                 "A login is required; the message says which gac login to run.",
             ),
+            (
+                "126",
+                "The command given to gac exec was found but could not be run.",
+            ),
+            ("127", "The command given to gac exec was not found."),
             ("130", "Interrupted."),
         ],
     );
