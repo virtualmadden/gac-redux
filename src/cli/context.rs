@@ -34,7 +34,6 @@ pub struct Context {
 impl Context {
     pub fn new(session: Option<&str>, no_input: bool) -> Result<Self> {
         let paths = AwsPaths::from_env()?;
-        paths.migrate_legacy_state_dir();
         Ok(Self {
             paths,
             session: session.map(str::parse).transpose()?,

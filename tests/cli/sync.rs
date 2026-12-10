@@ -3,41 +3,6 @@
 use super::*;
 
 #[test]
-fn state_and_blocks_from_before_the_rename_are_migrated() {
-    let sandbox = Sandbox::new();
-    let legacy_block = "# BEGIN gac sync session=corp mode=sso name={account}/{role}\n\
-                        # Managed by gac: edits inside this block are replaced on the next sync.\n\
-                        [profile old/Role]\n\
-                        sso_session = corp\n\
-                        sso_account_id = 111122223333\n\
-                        sso_role_name = Role\n\
-                        # END gac sync session=corp\n";
-    sandbox.write_config(&format!("{SESSION}\n{legacy_block}"));
-    let legacy_state = sandbox.home().join(".aws/gac");
-    std::fs::create_dir_all(legacy_state.join("inventory")).unwrap();
-    login_device(&sandbox);
-    assert!(!legacy_state.exists(), "the old state directory was moved");
-    assert!(sandbox.home().join(".aws/gac-redux/inventory").is_dir());
-
-    let status = sandbox.gac().arg("status").assert().success();
-    assert!(stdout(status.get_output()).contains("1 profile, mode=sso, name={account}/{role}"));
-    sandbox.gac().arg("sync").assert().success();
-    let config = sandbox.config();
-    assert!(!config.contains("# BEGIN gac sync"), "{config}");
-    assert!(!config.contains("[profile old/Role]"), "{config}");
-    assert!(
-        config.contains("# BEGIN gac-redux sync session=corp mode=sso name={account}/{role}\n")
-    );
-    assert!(config.contains("# Managed by gac-redux:"));
-    assert_eq!(
-        config
-            .matches("# END gac-redux sync session=corp\n")
-            .count(),
-        1
-    );
-}
-
-#[test]
 fn sync_writes_an_idempotent_block_and_never_touches_other_bytes() {
     let sandbox = Sandbox::new();
     let before = "# hand-written\r\n[profile mine]\r\nregion = eu-west-1\r\n\r\n";
