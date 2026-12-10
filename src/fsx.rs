@@ -72,13 +72,16 @@ pub fn ensure_private_dir(path: &Path) -> Result<()> {
         .map_err(|err| Error::io_at("create directory", path, err))
 }
 
-/// The permission bits of a file, where the platform has them.
+/// The permission bits of a non-symlink file or directory, where the platform has them.
+/// Returns `None` for symlinks so `doctor --fix` never `chmod`s a symlink's target.
 #[cfg(unix)]
 pub fn mode(path: &Path) -> Option<u32> {
     use std::os::unix::fs::PermissionsExt;
-    fs::metadata(path)
-        .ok()
-        .map(|m| m.permissions().mode() & 0o7777)
+    let meta = fs::symlink_metadata(path).ok()?;
+    if meta.file_type().is_symlink() {
+        return None;
+    }
+    Some(meta.permissions().mode() & 0o7777)
 }
 
 /// The permission bits of a file, where the platform has them.
@@ -100,6 +103,174 @@ pub fn set_mode(path: &Path, mode: u32) -> Result<()> {
     #[cfg(not(unix))]
     let _ = (path, mode);
     Ok(())
+}
+
+/// On Windows, returns any Allow-ACE trustees on `path` beyond the current user, `SYSTEM`, and
+/// `Administrators`. Returns `None` on non-Windows platforms or when the ACL cannot be inspected.
+#[cfg(windows)]
+pub fn windows_loose_trustees(path: &Path) -> Option<Vec<String>> {
+    if !path.exists() {
+        return None;
+    }
+    let current_sid = current_windows_user_sid()?;
+    let icacls = windows_system_exe("icacls.exe")?;
+    let dir = tempfile::tempdir().ok()?;
+    let saved = dir.path().join("acl");
+    let status = std::process::Command::new(icacls)
+        .arg(path)
+        .arg("/save")
+        .arg(&saved)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .ok()?;
+    if !status.success() {
+        return None;
+    }
+    let bytes = fs::read(&saved).ok()?;
+    let sddl = decode_icacls_save(&bytes)?;
+    Some(loose_sddl_trustees(&sddl, Some(current_sid)))
+}
+
+/// On non-Windows platforms, Windows ACL inspection is not applicable.
+#[cfg(not(windows))]
+pub fn windows_loose_trustees(_path: &Path) -> Option<Vec<String>> {
+    None
+}
+
+/// Resolves a Windows built-in tool under `%SystemRoot%\System32` so an untrusted working
+/// directory or `PATH` entry cannot hijack it.
+#[cfg(windows)]
+fn windows_system_exe(name: &str) -> Option<PathBuf> {
+    let root = std::env::var_os("SystemRoot").filter(|v| !v.is_empty())?;
+    let path = PathBuf::from(root).join("System32").join(name);
+    path.is_file().then_some(path)
+}
+
+#[cfg(windows)]
+fn current_windows_user_sid() -> Option<&'static str> {
+    static SID: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    SID.get_or_init(|| {
+        let whoami = windows_system_exe("whoami.exe")?;
+        let output = std::process::Command::new(whoami)
+            .args(["/user", "/fo", "csv", "/nh"])
+            .output()
+            .ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        parse_whoami_sid(&String::from_utf8_lossy(&output.stdout))
+    })
+    .as_deref()
+}
+
+/// Extracts the user SID from `whoami /user /fo csv /nh` output (`"DOMAIN\user","S-1-5-21-..."`).
+#[cfg(any(windows, test))]
+fn parse_whoami_sid(csv: &str) -> Option<String> {
+    let line = csv.lines().find(|l| !l.trim().is_empty())?.trim();
+    let (_, raw_sid) = line.rsplit_once(',')?;
+    let sid = raw_sid.trim().trim_matches('"');
+    sid.starts_with("S-1-").then(|| sid.to_owned())
+}
+
+/// Decodes the UTF-16LE file written by `icacls <path> /save <file>` and returns its SDDL line.
+#[cfg(any(windows, test))]
+fn decode_icacls_save(bytes: &[u8]) -> Option<String> {
+    let text = if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
+        let units: Vec<u16> = rest
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .copied()
+            .map(u16::from_le_bytes)
+            .collect();
+        String::from_utf16(&units).ok()?
+    } else if bytes.len() >= 2 && bytes.len().is_multiple_of(2) && bytes[1] == 0 {
+        let units: Vec<u16> = bytes
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .copied()
+            .map(u16::from_le_bytes)
+            .collect();
+        String::from_utf16(&units).ok()?
+    } else {
+        std::str::from_utf8(bytes).ok()?.to_owned()
+    };
+    let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
+    let _path_line = lines.next()?;
+    lines.next().map(str::to_owned)
+}
+
+/// Parses an SDDL string's DACL and returns Allow-ACE trustees beyond the current user, `SYSTEM`,
+/// `Administrators`, and owner pseudo-trustees.
+#[cfg(any(windows, test))]
+fn loose_sddl_trustees(sddl: &str, current_user_sid: Option<&str>) -> Vec<String> {
+    let Some(after_d) = sddl.find("D:").map(|i| &sddl[i + 2..]) else {
+        return Vec::new();
+    };
+    // The DACL ends where the SACL (`S:`) begins, if one is present.
+    let dacl = after_d.split("S:").next().unwrap_or(after_d);
+    let mut loose = Vec::new();
+    let mut rest = dacl;
+    while let Some(open) = rest.find('(') {
+        let after_open = &rest[open + 1..];
+        let Some(close) = after_open.find(')') else {
+            break;
+        };
+        let ace = &after_open[..close];
+        rest = &after_open[close + 1..];
+        let parts: Vec<&str> = ace.split(';').collect();
+        if parts.len() < 6 {
+            continue;
+        }
+        let ace_type = parts[0];
+        let sid = parts[5].trim();
+        // Only Allow ACEs grant access; Deny ACEs restrict it.
+        if !matches!(ace_type, "A" | "OA") || sid.is_empty() {
+            continue;
+        }
+        if is_private_windows_trustee(sid, current_user_sid) {
+            continue;
+        }
+        let label = display_sddl_trustee(sid);
+        if !loose.contains(&label) {
+            loose.push(label);
+        }
+    }
+    loose
+}
+
+#[cfg(any(windows, test))]
+fn is_private_windows_trustee(sid: &str, current_user_sid: Option<&str>) -> bool {
+    if matches!(
+        sid,
+        "SY" | "S-1-5-18"
+            | "BA"
+            | "S-1-5-32-544"
+            | "LA"
+            | "CO"
+            | "S-1-3-0"
+            | "OW"
+            | "S-1-3-4"
+            | "PS"
+            | "S-1-5-10"
+    ) {
+        return true;
+    }
+    current_user_sid.is_some_and(|me| sid.eq_ignore_ascii_case(me))
+}
+
+#[cfg(any(windows, test))]
+fn display_sddl_trustee(sid: &str) -> String {
+    match sid {
+        "WD" | "S-1-1-0" => "Everyone".to_owned(),
+        "BU" | "S-1-5-32-545" => "BUILTIN\\Users".to_owned(),
+        "AU" | "S-1-5-11" => "Authenticated Users".to_owned(),
+        "AN" | "S-1-5-7" => "Anonymous".to_owned(),
+        "IU" | "S-1-5-4" => "Interactive".to_owned(),
+        other => other.to_owned(),
+    }
 }
 
 fn is_symlink(path: &Path) -> bool {
@@ -156,9 +327,8 @@ pub fn write_atomic(path: &Path, contents: &[u8], policy: ModePolicy) -> Result<
 fn apply_mode(file: &File, existing: Option<u32>, policy: ModePolicy) -> io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
     let mode = match (policy, existing) {
-        (ModePolicy::Private, Some(existing)) => existing & 0o600,
         (ModePolicy::Keep, Some(existing)) => existing,
-        (_, None) => 0o600,
+        (ModePolicy::Private | ModePolicy::Keep, _) => 0o600,
     };
     file.set_permissions(fs::Permissions::from_mode(mode))
 }
@@ -288,6 +458,16 @@ mod tests {
         fs::set_permissions(&secret, fs::Permissions::from_mode(0o644)).unwrap();
         write_atomic(&secret, b"y", ModePolicy::Private).unwrap();
         assert_eq!(mode(&secret), Some(0o600));
+
+        // ModePolicy::Private restores 0o600 even if the old file lacked owner bits.
+        fs::set_permissions(&secret, fs::Permissions::from_mode(0o044)).unwrap();
+        write_atomic(&secret, b"z", ModePolicy::Private).unwrap();
+        assert_eq!(mode(&secret), Some(0o600));
+
+        // mode() ignores symlinks so `doctor --fix` does not chmod symlink targets.
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&config, &link).unwrap();
+        assert_eq!(mode(&link), None);
     }
 
     #[cfg(unix)]
@@ -346,5 +526,47 @@ mod tests {
         FileLock::acquire(&path, Duration::from_secs(1))
             .await
             .unwrap();
+    }
+
+    #[test]
+    fn parse_whoami_sid_extracts_the_sid() {
+        assert_eq!(
+            parse_whoami_sid("\"DESKTOP\\alice\",\"S-1-5-21-100-200-300-1001\"\r\n").as_deref(),
+            Some("S-1-5-21-100-200-300-1001")
+        );
+        assert_eq!(parse_whoami_sid("unexpected output"), None);
+    }
+
+    #[test]
+    fn decode_icacls_save_reads_utf16le_with_bom() {
+        let content = "token.json\r\nD:PAI(A;;FA;;;SY)(A;;FA;;;BA)\r\n";
+        let mut bytes = vec![0xFF, 0xFE];
+        for unit in content.encode_utf16() {
+            bytes.extend_from_slice(&unit.to_le_bytes());
+        }
+        assert_eq!(
+            decode_icacls_save(&bytes).as_deref(),
+            Some("D:PAI(A;;FA;;;SY)(A;;FA;;;BA)")
+        );
+    }
+
+    #[test]
+    fn loose_sddl_trustees_allows_owner_system_and_admins_only() {
+        let me = "S-1-5-21-100-200-300-1001";
+        let private = format!(
+            "D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;LA)(A;OICI;FA;;;{me})(A;OICIIO;FA;;;CO)(D;;FA;;;WD)S:(AU;FA;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;WD)"
+        );
+        assert_eq!(
+            loose_sddl_trustees(&private, Some(me)),
+            Vec::<String>::new()
+        );
+
+        let loose = format!(
+            "D:AI(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;{me})(A;;FR;;;WD)(A;;FR;;;BU)(A;;FR;;;S-1-5-21-100-200-300-1002)"
+        );
+        assert_eq!(
+            loose_sddl_trustees(&loose, Some(me)),
+            vec!["Everyone", "BUILTIN\\Users", "S-1-5-21-100-200-300-1002"]
+        );
     }
 }

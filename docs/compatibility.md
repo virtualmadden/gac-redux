@@ -145,6 +145,10 @@ The blocks:
   --session SESSION --account-id ID --role-name ROLE`, the command a `process` profile runs, keeps
   working throughout 1.x.
 - The SSO token cache in `~/.aws/sso/cache` is the AWS CLI's format, and gac follows the AWS CLI.
+  On Unix, gac writes secret cache files with mode `0600` in `0700` directories; on Windows, it
+  relies on the ACL inherited from `%USERPROFILE%\.aws` (as the AWS CLI does), and `gac doctor`
+  warns when a secret file or cache directory grants access beyond the current user, `SYSTEM`,
+  and `Administrators`.
 - `~/.aws/gac-redux/` holds gac's own caches. Their formats may change in any release, and gac
   starts over from a cache it cannot read. Don't read them from scripts.
 
