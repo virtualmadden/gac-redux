@@ -32,6 +32,10 @@ const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(5);
 /// stalled reader cannot hold a semaphore permit indefinitely.
 const CONNECTION_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// Maximum characters kept from a callback `error` or `error_description` parameter so a local
+/// sender cannot flood stderr.
+const MAX_ERROR_CHARS: usize = 256;
+
 const PAGE_DONE: &str = "<!doctype html><meta charset=utf-8><title>Signed in</title>\
 <body style=\"font-family:system-ui,sans-serif;margin:3rem\"><h1>Signed in</h1>\
 <p>You can close this tab and return to the terminal.</p>";
@@ -197,9 +201,9 @@ impl Handler {
             return page(StatusCode::BAD_REQUEST, PAGE_FAILED);
         }
         let (status, body, outcome) = if let Some(error) = error {
-            let error = ui::sanitize_terminal(&error);
+            let error = sanitize_error(&error);
             let detail = description
-                .map(|d| format!(": {}", ui::sanitize_terminal(&d)))
+                .map(|d| format!(": {}", sanitize_error(&d)))
                 .unwrap_or_default();
             (
                 StatusCode::OK,
@@ -225,6 +229,16 @@ impl Handler {
             .expect("the outcome lock is never poisoned") = Some(outcome);
         page(status, body)
     }
+}
+
+fn sanitize_error(s: &str) -> String {
+    let mut chars = s.chars();
+    let truncated: String = chars.by_ref().take(MAX_ERROR_CHARS).collect();
+    let mut sanitized = ui::sanitize_terminal(&truncated);
+    if chars.next().is_some() {
+        sanitized.push_str("...");
+    }
+    sanitized
 }
 
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
@@ -354,6 +368,22 @@ mod tests {
             rendered,
             r"the sign-in failed with `access_denied\u{1b}[31m`: nope\u{1b}[31m\r\n\u{202e}fake"
         );
+    }
+
+    #[tokio::test]
+    async fn truncates_oversized_authorization_server_errors() {
+        let loopback = Loopback::bind(None).await.unwrap();
+        let port = loopback.port;
+        let waiter = tokio::spawn(loopback.wait_for_code("/cb", "s1", Duration::from_secs(10)));
+        let huge = "a".repeat(MAX_ERROR_CHARS + 100);
+        get(
+            port,
+            &format!("/cb?error=access_denied&error_description={huge}&state=s1"),
+        )
+        .await;
+        let err = waiter.await.unwrap().unwrap_err().to_string();
+        assert!(err.ends_with("..."), "{err}");
+        assert!(err.len() < MAX_ERROR_CHARS + 64, "{err}");
     }
 
     #[tokio::test]

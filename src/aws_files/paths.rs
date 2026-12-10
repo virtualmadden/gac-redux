@@ -90,15 +90,17 @@ fn file_override(
     home: &Path,
 ) -> Option<PathBuf> {
     let value = var(name).filter(|v| !v.is_empty())?;
-    let text = value.to_string_lossy();
-    // Both the AWS CLI and the SDKs expand a leading `~`.
-    if text == "~" {
-        return Some(home.to_path_buf());
+    let path = Path::new(&value);
+    // Both the AWS CLI and the SDKs expand a leading `~`. `Path::strip_prefix` preserves
+    // non-UTF-8 bytes on Unix and respects platform path separators.
+    if let Ok(rest) = path.strip_prefix("~") {
+        return Some(if rest.as_os_str().is_empty() {
+            home.to_path_buf()
+        } else {
+            home.join(rest)
+        });
     }
-    if let Some(rest) = text.strip_prefix("~/").or_else(|| text.strip_prefix("~\\")) {
-        return Some(home.join(rest));
-    }
-    Some(PathBuf::from(value))
+    Some(path.to_path_buf())
 }
 
 #[cfg(test)]
@@ -135,6 +137,26 @@ mod tests {
         .unwrap();
         assert_eq!(p.config_file(), Path::new("/h/alt/config"));
         assert_eq!(p.credentials_file(), Path::new("/abs/creds"));
+        // Backslash is not a path separator on Unix, so `~\...` is left untouched.
+        let bs = paths(&[("HOME", "/h"), ("AWS_CONFIG_FILE", r"~\literal")]).unwrap();
+        assert_eq!(bs.config_file(), Path::new(r"~\literal"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn tilde_expansion_preserves_non_utf8_paths() {
+        use std::os::unix::ffi::{OsStrExt, OsStringExt};
+        let raw = OsString::from_vec(b"~/dir/\xff/config".to_vec());
+        let p = AwsPaths::from_vars(|name| match name {
+            "HOME" => Some(OsString::from("/h")),
+            "AWS_CONFIG_FILE" => Some(raw.clone()),
+            _ => None,
+        })
+        .unwrap();
+        assert_eq!(
+            p.config_file().as_os_str().as_bytes(),
+            b"/h/dir/\xff/config"
+        );
     }
 
     #[cfg(windows)]
