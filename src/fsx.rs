@@ -277,13 +277,32 @@ fn is_symlink(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink())
 }
 
-/// The file a write to `path` should land in: the target of a symlink, otherwise `path` itself.
+/// The file a write to `path` should land in: the target of a symlink (including a dangling
+/// dotfile symlink), otherwise `path` itself.
 fn resolve_target(path: &Path) -> Result<PathBuf> {
-    if is_symlink(path) {
-        fs::canonicalize(path).map_err(|err| Error::io_at("resolve symlink", path, err))
-    } else {
-        Ok(path.to_path_buf())
+    let mut current = path.to_path_buf();
+    for _ in 0..40 {
+        if !is_symlink(&current) {
+            return Ok(current);
+        }
+        let target = fs::read_link(&current)
+            .map_err(|err| Error::io_at("resolve symlink", &current, err))?;
+        current = if target.is_absolute() {
+            target
+        } else {
+            current
+                .parent()
+                .map_or_else(|| target.clone(), |parent| parent.join(&target))
+        };
     }
+    Err(Error::io_at(
+        "resolve symlink",
+        path,
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "too many levels of symbolic links",
+        ),
+    ))
 }
 
 /// Atomically replaces `path` with `contents`. A symlink at `path` is followed for
@@ -525,6 +544,19 @@ mod tests {
                 .is_symlink()
         );
         assert_eq!(fs::read(&real).unwrap(), b"new");
+
+        // A dangling symlink (e.g., dotfiles not yet populated) still creates its target.
+        let dangling_target = dir.path().join("dotfiles/aws-config");
+        let dangling_link = dir.path().join("dangling");
+        std::os::unix::fs::symlink(&dangling_target, &dangling_link).unwrap();
+        write_atomic(&dangling_link, b"created", ModePolicy::Keep).unwrap();
+        assert!(
+            fs::symlink_metadata(&dangling_link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(fs::read(&dangling_target).unwrap(), b"created");
     }
 
     #[cfg(unix)]

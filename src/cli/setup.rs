@@ -52,8 +52,8 @@ pub async fn run(ctx: &Context, args: SetupArgs) -> Result<()> {
             "us-east-1",
         )?,
     };
-    let name = if let Some(name) = ctx.session_flag() {
-        name.clone()
+    let name = if let Some(name) = ctx.session_flag()? {
+        name
     } else {
         let suggested = profiles::suggest_session_name(&start_url);
         if ctx.can_prompt() {
@@ -114,11 +114,11 @@ fn reusable(
     let matches = |s: &SsoSessionConfig| {
         start_url.is_none_or(|u| *u == s.start_url) && region.is_none_or(|r| *r == s.region)
     };
-    if let Some(name) = ctx.session_flag() {
+    if let Some(name) = ctx.session_flag()? {
         if !files.has_session(name.as_str()) {
             return Ok(None);
         }
-        let existing = files.sso_session(name)?;
+        let existing = files.sso_session(&name)?;
         if !matches(&existing) {
             return Err(Error::config(format!(
                 "[sso-session {name}] already exists with start URL {} and region {}",

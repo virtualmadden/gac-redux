@@ -50,6 +50,11 @@ impl FromStr for NameTemplate {
         let mut rest = s;
         let mut placeholders = 0;
         while let Some(open) = rest.find(['{', '}']) {
+            if !rest[..open].chars().all(is_sdk_identifier_char) {
+                return Err(invalid(
+                    "literal text may use only letters, digits and _-/.%@:+".into(),
+                ));
+            }
             if rest.as_bytes()[open] == b'}' {
                 return Err(invalid("unmatched `}`".into()));
             }
@@ -63,6 +68,11 @@ impl FromStr for NameTemplate {
             }
             placeholders += 1;
             rest = &after[close + 1..];
+        }
+        if !rest.chars().all(is_sdk_identifier_char) {
+            return Err(invalid(
+                "literal text may use only letters, digits and _-/.%@:+".into(),
+            ));
         }
         if placeholders == 0 {
             return Err(invalid(
@@ -603,6 +613,8 @@ mod tests {
         assert!("{account/{role}".parse::<NameTemplate>().is_err());
         assert!("account}".parse::<NameTemplate>().is_err());
         assert!("static".parse::<NameTemplate>().is_err());
+        assert!("{account} {role}".parse::<NameTemplate>().is_err());
+        assert!("{account}\n{role}".parse::<NameTemplate>().is_err());
     }
 
     #[test]

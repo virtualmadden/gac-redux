@@ -51,18 +51,22 @@ pub struct Collision {
 }
 
 pub fn collisions(files: &AwsFiles) -> Vec<Collision> {
-    files
-        .credentials_profile_names()
+    let mut found: Vec<Collision> = files
+        .config_profile_names()
         .into_iter()
-        .filter(|name| files.credentials_profile(name).is_some_and(has_static_keys))
         .filter_map(|name| {
-            let key = files.config_profile(name).and_then(resolving_key)?;
-            Some(Collision {
+            let config = files.config_profile(name)?;
+            let key = resolving_key(config)?;
+            let mixed = has_static_keys(config)
+                || files.credentials_profile(name).is_some_and(has_static_keys);
+            mixed.then(|| Collision {
                 profile: name.to_owned(),
                 resolving_key: key,
             })
         })
-        .collect()
+        .collect();
+    found.sort_by(|a, b| a.profile.cmp(&b.profile));
+    found
 }
 
 /// Why a profile name cannot be written into a sync block.
@@ -121,6 +125,9 @@ mod tests {
         let config = "\
 [profile dev]
 sso_session = corp
+[profile inline]
+sso_session = corp
+aws_access_key_id = AKIAEXAMPLE
 [profile proc]
 credential_process = /bin/true
 [profile plain]
@@ -143,6 +150,10 @@ aws_access_key_id = AKIAEXAMPLE
             [
                 Collision {
                     profile: "dev".into(),
+                    resolving_key: "sso_session"
+                },
+                Collision {
+                    profile: "inline".into(),
                     resolving_key: "sso_session"
                 },
                 Collision {

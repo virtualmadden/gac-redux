@@ -26,8 +26,9 @@ pub struct Context {
     pub paths: AwsPaths,
     /// `--session`, from the command line.
     session: Option<SessionName>,
-    /// `GAC_REDUX_SESSION`: like `--session`, except that `--profile` wins over it.
-    env_session: Option<SessionName>,
+    /// `GAC_REDUX_SESSION`: parsed lazily so an invalid env value does not break commands that
+    /// never read a session (`gac doctor`, `gac status`, `gac env --unset`).
+    env_session: Option<String>,
     no_input: bool,
 }
 
@@ -39,9 +40,7 @@ impl Context {
             session: session.map(str::parse).transpose()?,
             env_session: std::env::var("GAC_REDUX_SESSION")
                 .ok()
-                .filter(|v| !v.is_empty())
-                .map(|v| v.parse())
-                .transpose()?,
+                .filter(|v| !v.is_empty()),
             no_input,
         })
     }
@@ -51,14 +50,17 @@ impl Context {
         self.session.as_ref()
     }
 
-    /// `GAC_REDUX_SESSION`.
-    pub fn env_session(&self) -> Option<&SessionName> {
-        self.env_session.as_ref()
+    /// `GAC_REDUX_SESSION`, parsed on demand.
+    pub fn env_session(&self) -> Result<Option<SessionName>> {
+        self.env_session.as_deref().map(str::parse).transpose()
     }
 
     /// `--session`, else `GAC_REDUX_SESSION`.
-    pub fn session_flag(&self) -> Option<&SessionName> {
-        self.session.as_ref().or(self.env_session.as_ref())
+    pub fn session_flag(&self) -> Result<Option<SessionName>> {
+        if let Some(name) = &self.session {
+            return Ok(Some(name.clone()));
+        }
+        self.env_session()
     }
 
     pub fn can_prompt(&self) -> bool {
@@ -200,8 +202,8 @@ impl Context {
         if let Some(profile) = profile {
             return session_of_profile(files, profile);
         }
-        if let Some(name) = &self.env_session {
-            return Ok(files.sso_session(name)?.into());
+        if let Some(name) = self.env_session()? {
+            return Ok(files.sso_session(&name)?.into());
         }
         if let Some(name) = default_session(files) {
             if files.has_session(name) {
