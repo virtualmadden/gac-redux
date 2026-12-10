@@ -148,6 +148,16 @@ fn exec_passes_the_exit_code_through_and_refuses_to_nest() {
         .stderr(predicate::str::contains(
             "could not run `gac-no-such-command`",
         ));
+
+    let not_executable = sandbox.home().join("not-executable.txt");
+    std::fs::write(&not_executable, "not a binary").unwrap();
+    sandbox
+        .gac()
+        .args(["exec", "sandbox/ReadOnly", "--"])
+        .arg(&not_executable)
+        .assert()
+        .code(126)
+        .stderr(predicate::str::contains("could not run"));
 }
 
 #[test]
