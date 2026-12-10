@@ -257,16 +257,23 @@ pub fn parse_process_command(command: &str) -> Option<(SessionName, AccountId, R
     let ["gac", "credential-process", flags @ ..] = words.as_slice() else {
         return None;
     };
-    let value = |flag: &str| {
-        flags
-            .iter()
-            .position(|w| *w == flag)
-            .and_then(|i| flags.get(i + 1))
-    };
+    let mut session = None;
+    let mut account_id = None;
+    let mut role_name = None;
+    let mut iter = flags.iter();
+    while let Some(&flag) = iter.next() {
+        let value = *iter.next()?;
+        match flag {
+            "--session" => session = Some(value),
+            "--account-id" => account_id = Some(value),
+            "--role-name" => role_name = Some(value),
+            _ => return None,
+        }
+    }
     Some((
-        value("--session")?.parse().ok()?,
-        value("--account-id")?.parse().ok()?,
-        value("--role-name")?.parse().ok()?,
+        session?.parse().ok()?,
+        account_id?.parse().ok()?,
+        role_name?.parse().ok()?,
     ))
 }
 
@@ -534,7 +541,13 @@ mod tests {
         );
         assert_eq!(
             parse_process_command(&command),
-            Some((session(), account, role))
+            Some((session(), account.clone(), role))
+        );
+        let hyphen_role: RoleName = "--session".parse().unwrap();
+        let hyphen_cmd = process_command(&session(), &account, &hyphen_role);
+        assert_eq!(
+            parse_process_command(&hyphen_cmd),
+            Some((session(), account, hyphen_role))
         );
         assert_eq!(parse_process_command("aws-vault exec x --json"), None);
         assert_eq!(

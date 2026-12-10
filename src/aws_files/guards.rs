@@ -68,6 +68,9 @@ pub fn collisions(files: &AwsFiles) -> Vec<Collision> {
 /// Why a profile name cannot be written into a sync block.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NameConflict {
+    /// `default` is reserved for `[default]`, which `gac select` owns; writing `[profile default]`
+    /// is treated inconsistently across AWS SDKs and breaks `default_block::find`.
+    DefaultProfile,
     /// The credentials file has a section with this name. Writing an SSO profile would create
     /// mixed credentials when it holds keys, and a confusing merge when it does not.
     CredentialsSection,
@@ -78,6 +81,9 @@ pub enum NameConflict {
 impl NameConflict {
     pub fn describe(self) -> &'static str {
         match self {
+            Self::DefaultProfile => {
+                "`default` is reserved for the [default] section (`gac select` manages it)"
+            }
             Self::CredentialsSection => {
                 "the credentials file has a section with this name; an SSO profile there would hide its keys"
             }
@@ -95,7 +101,9 @@ pub fn sync_conflict(
     outside_block: &AwsFiles,
     files: &AwsFiles,
 ) -> Option<NameConflict> {
-    if files.credentials_profile(name).is_some() {
+    if name == "default" {
+        Some(NameConflict::DefaultProfile)
+    } else if files.credentials_profile(name).is_some() {
         Some(NameConflict::CredentialsSection)
     } else if outside_block.config_profile(name).is_some() {
         Some(NameConflict::ConfigProfile)
@@ -153,6 +161,10 @@ aws_access_key_id = AKIAEXAMPLE
         )
         .await
         .unwrap();
+        assert_eq!(
+            sync_conflict("default", &files, &files),
+            Some(NameConflict::DefaultProfile)
+        );
         assert_eq!(
             sync_conflict("keys", &files, &files),
             Some(NameConflict::CredentialsSection)

@@ -123,6 +123,17 @@ pub fn at(lines: &[(usize, &str)], index: usize) -> Section {
     }
 }
 
+/// Finds the first section matching `target` in `content`, without checking gac markers.
+pub fn find_in(content: &str, target: Target<'_>) -> Option<Section> {
+    let lines = lines(content);
+    for (index, (_, raw)) in lines.iter().enumerate() {
+        if target.matches(text(raw)) {
+            return Some(at(&lines, index));
+        }
+    }
+    None
+}
+
 /// Finds the one section `target` names in the config file's `content`, and who wrote it.
 pub fn find(content: &str, target: Target<'_>) -> Result<(Section, Owner), FindError> {
     let mut gac: Vec<Range<usize>> = managed_block::scan(content)
@@ -163,22 +174,33 @@ impl Section {
         }
     }
 
-    /// The value of `key`, as the AWS CLI reads a simple `key = value` line.
+    /// The value of `key`, as the AWS CLI reads a simple `key = value` line (last entry wins).
     pub fn get(&self, key: &str) -> Option<&str> {
         self.key_lines()
-            .find(|(_, k)| *k == key)
+            .filter(|(_, k)| *k == key)
+            .last()
             .and_then(|(i, _)| self.lines[i].split_once('='))
             .map(|(_, value)| value.trim())
     }
 
-    /// Sets `key` to `value`: in place when the key is there, otherwise after the last of the
-    /// `after` keys present, or right after the header.
+    /// Sets `key` to `value`: updates the last occurrence in place (dropping any earlier duplicates
+    /// and stale continuation lines), otherwise inserts after the last of the `after` keys present,
+    /// or right after the header.
     pub fn set(&mut self, key: &str, value: &str, after: &[&str]) {
-        if let Some(index) = self.position(key) {
-            let (left, _) = self.lines[index]
+        let positions = self.positions(key);
+        if let Some((&last, earlier)) = positions.split_last() {
+            let end = self.value_end(last);
+            let (left, _) = self.lines[last]
                 .split_once('=')
                 .expect("a key line has `=`");
-            self.lines[index] = format!("{left}= {value}");
+            self.lines[last] = format!("{left}= {value}");
+            if end > last + 1 {
+                self.lines.drain(last + 1..end);
+            }
+            for &index in earlier.iter().rev() {
+                let end = self.value_end(index);
+                self.lines.drain(index..end);
+            }
             return;
         }
         let anchor = self
@@ -190,9 +212,9 @@ impl Section {
         self.lines.insert(anchor, format!("{key} = {value}"));
     }
 
-    /// Removes `key` and its continuation lines.
+    /// Removes every occurrence of `key` and its continuation lines.
     pub fn remove(&mut self, key: &str) {
-        if let Some(index) = self.position(key) {
+        for index in self.positions(key).into_iter().rev() {
             let end = self.value_end(index);
             self.lines.drain(index..end);
         }
@@ -261,8 +283,11 @@ impl Section {
         )
     }
 
-    fn position(&self, key: &str) -> Option<usize> {
-        self.key_lines().find(|(_, k)| *k == key).map(|(i, _)| i)
+    fn positions(&self, key: &str) -> Vec<usize> {
+        self.key_lines()
+            .filter(|(_, k)| *k == key)
+            .map(|(i, _)| i)
+            .collect()
     }
 
     /// The index and key of every top-level `key = value` line after the header.
@@ -376,5 +401,31 @@ sso_region = us-west-2
             "[profile a]\r\nregion = x\r\noutput = json",
             "line endings and a missing final newline are kept"
         );
+    }
+
+    #[test]
+    fn duplicate_keys_use_last_wins_and_deduplicate_on_edit() {
+        let dup = "\
+[default]
+sso_role_name = First
+    continuation
+region = us-west-2
+sso_role_name = Second
+    cont2
+";
+        let (mut section, _) = find(dup, Target::Profile("default")).unwrap();
+        assert_eq!(section.get("sso_role_name"), Some("Second"));
+
+        section.set("sso_role_name", "Third", &[]);
+        assert_eq!(
+            section.lines,
+            ["[default]", "region = us-west-2", "sso_role_name = Third"]
+        );
+        assert_eq!(section.get("sso_role_name"), Some("Third"));
+
+        let (mut section, _) = find(dup, Target::Profile("default")).unwrap();
+        section.remove("sso_role_name");
+        assert_eq!(section.lines, ["[default]", "region = us-west-2"]);
+        assert_eq!(section.get("sso_role_name"), None);
     }
 }

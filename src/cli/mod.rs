@@ -57,6 +57,7 @@ pub struct Cli {
         global = true,
         env = "GAC_REDUX_SESSION",
         hide_env_values = true,
+        allow_hyphen_values = true,
         value_name = "NAME",
         help_heading = GLOBAL
     )]
@@ -334,7 +335,7 @@ struct CredentialProcessArgs {
     account_id: String,
 
     /// The role name.
-    #[arg(long, value_name = "ROLE")]
+    #[arg(long, allow_hyphen_values = true, value_name = "ROLE")]
     role_name: String,
 }
 
@@ -575,5 +576,25 @@ mod tests {
             }
         }
         insta::assert_snapshot!(out);
+    }
+
+    #[test]
+    fn credential_process_accepts_hyphen_prefixed_role_names() {
+        let cli = Cli::try_parse_from([
+            "gac",
+            "credential-process",
+            "--session",
+            "corp",
+            "--account-id",
+            "111122223333",
+            "--role-name",
+            "--Admin",
+        ])
+        .unwrap();
+        assert_eq!(cli.session.as_deref(), Some("corp"));
+        let Command::CredentialProcess(args) = cli.command else {
+            panic!("expected credential-process");
+        };
+        assert_eq!(args.role_name, "--Admin");
     }
 }
