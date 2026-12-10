@@ -2,8 +2,6 @@
 
 From 1.0.0, `gac` follows [Semantic Versioning](https://semver.org) for everything on this page.
 Every 1.x release keeps what an earlier 1.x release promised here. Breaking a promise takes 2.0.
-Until 1.0.0 ships, this page describes what 1.0 will promise, and a 0.x release may still change
-any of it.
 
 ## What stays stable in 1.x
 

@@ -57,6 +57,7 @@ fn smoke_test_against_a_real_identity_center() {
         home: home.path().to_owned(),
         start_url,
         region,
+        port: var("GAC_SMOKE_PORT"),
         wanted_profile: var("GAC_SMOKE_PROFILE"),
         selected: None,
         role: None,
@@ -127,6 +128,7 @@ struct Smoke {
     home: PathBuf,
     start_url: String,
     region: String,
+    port: Option<String>,
     wanted_profile: Option<String>,
     /// Account ID and role name picked in `select`, reused by `sync` unless `GAC_SMOKE_PROFILE`
     /// overrides it.
@@ -157,7 +159,10 @@ impl Smoke {
 
     fn pkce(&mut self) -> Step {
         println!("Approve the login in the browser that opens.");
-        self.interactive(&["login"])?;
+        match &self.port {
+            Some(port) => self.interactive(&["login", "--port", port])?,
+            None => self.interactive(&["login"])?,
+        }
         self.expect_logged_in()
     }
 
