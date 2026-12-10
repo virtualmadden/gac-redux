@@ -5,8 +5,8 @@ else.
 
 ## Supported versions
 
-Security fixes go into the latest release. Before 1.0 that is the latest 0.x release; from 1.0,
-the latest 1.x release. Upgrade to get a fix: there are no backports to older releases.
+Security fixes go into the latest 1.x release. Upgrade to get a fix: there are no backports to
+older releases.
 
 ## Reporting a vulnerability
 

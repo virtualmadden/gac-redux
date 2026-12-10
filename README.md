@@ -4,10 +4,9 @@ Short-lived AWS credentials through IAM Identity Center (AWS SSO), as a single R
 stays byte-compatible with the AWS CLI and SDKs. One login gives you a profile for every account
 and role you can use, and a list to pick the default from. AWS only.
 
-> **Status: beta.** The package is `gac-redux`; the command it installs is `gac`. Everything
-> described below works today; flags and output may still change before 1.0, which keeps what
-> [docs/compatibility.md](docs/compatibility.md) promises. Please report problems in
-> [issues](https://github.com/virtualmadden/gac-redux/issues).
+The package is `gac-redux`; the command it installs is `gac`.
+[docs/compatibility.md](docs/compatibility.md) lists what stays stable across 1.x; please report
+problems in [issues](https://github.com/virtualmadden/gac-redux/issues).
 
 ## Install
 
@@ -21,8 +20,8 @@ bash, zsh and fish completions where the system looks for them. There is no pack
 yet: to upgrade, install the next release's package the same way.
 
 ```console
-$ sudo apt install ./gac-redux-0.6.2-amd64.deb
-$ sudo dnf install ./gac-redux-0.6.2-x86_64.rpm
+$ sudo apt install ./gac-redux-1.0.0-amd64.deb
+$ sudo dnf install ./gac-redux-1.0.0-x86_64.rpm
 ```
 
 On Windows (arm64 or x64), with [Scoop](https://scoop.sh) or winget:
