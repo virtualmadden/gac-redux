@@ -93,6 +93,7 @@ impl AwsFiles {
             scopes: section
                 .get("sso_registration_scopes")
                 .map(parse_scopes)
+                .transpose()?
                 .unwrap_or_default(),
         })
     }

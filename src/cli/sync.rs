@@ -3,6 +3,7 @@
 use std::collections::BTreeSet;
 
 use crate::aws_files::managed_block::Block;
+use crate::aws_files::section::{self, Target as SectionTarget};
 use crate::aws_files::{AwsFiles, guards, managed_block};
 use crate::cli::SyncArgs;
 use crate::cli::context::Context;
@@ -40,11 +41,23 @@ pub async fn run(ctx: &Context, args: SyncArgs) -> Result<()> {
     .await?;
     let kept = unguarded(planned, &files, &outside);
 
-    // A session `gac setup` created lives in this block and stays in it.
+    // A session `gac setup` created lives in this block and stays in it, keeping its original
+    // lines (comments, alignment, extra keys) if it is already there.
     let mut body = if outside.has_session(name.as_str()) {
         Vec::new()
     } else {
-        let mut lines = profiles::render_session(&files.sso_session(&name)?);
+        let raw_lines = existing
+            .and_then(|block| {
+                section::find_in(
+                    &text[block.range.clone()],
+                    SectionTarget::SsoSession(name.as_str()),
+                )
+            })
+            .map(|section| section.lines);
+        let mut lines = match raw_lines {
+            Some(lines) => lines,
+            None => profiles::render_session(&files.sso_session(&name)?),
+        };
         if !kept.is_empty() {
             lines.push(String::new());
         }
@@ -124,8 +137,17 @@ async fn remove(
     let keeps_session = !outside.has_session(name.as_str());
     let updated = if keeps_session {
         let eol = managed_block::line_ending(text);
+        let raw_lines = section::find_in(
+            &text[block.range.clone()],
+            SectionTarget::SsoSession(name.as_str()),
+        )
+        .map(|section| section.lines);
+        let lines = match raw_lines {
+            Some(lines) => lines,
+            None => profiles::render_session(&files.sso_session(name)?),
+        };
         let mut session_lines = String::new();
-        for line in profiles::render_session(&files.sso_session(name)?) {
+        for line in lines {
             session_lines.push_str(&line);
             session_lines.push_str(eol);
         }

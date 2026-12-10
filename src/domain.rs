@@ -63,11 +63,13 @@ impl FromStr for SessionName {
     type Err = Error;
 
     fn from_str(s: &str) -> Result<Self, Error> {
-        if is_sdk_identifier(s) {
+        // Disallow `%` (cmd.exe expands `%VAR%` in `credential_process` on Windows) and a leading
+        // `-` (which confuses CLI flag parsers).
+        if is_sdk_identifier(s) && !s.contains('%') && !s.starts_with('-') {
             Ok(Self(s.to_owned()))
         } else {
             Err(Error::usage(format!(
-                "invalid session name `{s}`: use letters, digits and _-/.%@:+"
+                "invalid session name `{s}`: use letters, digits and _-/.@:+ (cannot start with `-`)"
             )))
         }
     }
@@ -190,14 +192,24 @@ impl FromStr for ProfileName {
     }
 }
 
-/// Splits an `sso_registration_scopes` value. The AWS CLI separates scopes with commas.
-pub fn parse_scopes(value: &str) -> Vec<String> {
-    value
-        .split(',')
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
-        .collect()
+/// Splits and validates an `sso_registration_scopes` value. The AWS CLI separates scopes with
+/// commas; each trimmed scope must be non-empty printable ASCII with no whitespace or control
+/// characters so multiline INI continuations cannot inject new config lines.
+pub fn parse_scopes(value: &str) -> Result<Vec<String>, Error> {
+    let mut scopes = Vec::new();
+    for part in value.split(',') {
+        let trimmed = part.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if !trimmed.bytes().all(|b| b.is_ascii_graphic()) {
+            return Err(Error::config(format!(
+                "invalid sso_registration_scopes value `{trimmed}`"
+            )));
+        }
+        scopes.push(trimmed.to_owned());
+    }
+    Ok(scopes)
 }
 
 #[cfg(test)]
@@ -211,6 +223,8 @@ mod tests {
         assert!("".parse::<SessionName>().is_err());
         assert!("has space".parse::<SessionName>().is_err());
         assert!("brack]et".parse::<SessionName>().is_err());
+        assert!("corp%PATH%".parse::<SessionName>().is_err());
+        assert!("-corp".parse::<SessionName>().is_err());
     }
 
     #[test]
@@ -285,9 +299,16 @@ mod tests {
     #[test]
     fn scopes_split_on_commas() {
         assert_eq!(
-            parse_scopes("sso:account:access, codewhisperer:completions"),
+            parse_scopes("sso:account:access, codewhisperer:completions").unwrap(),
             ["sso:account:access", "codewhisperer:completions"]
         );
-        assert_eq!(parse_scopes(" , "), Vec::<String>::new());
+        assert_eq!(
+            parse_scopes("sso:account:access,\n    codewhisperer:completions").unwrap(),
+            ["sso:account:access", "codewhisperer:completions"]
+        );
+        assert_eq!(parse_scopes(" , ").unwrap(), Vec::<String>::new());
+        assert!(parse_scopes("sso:account:access\n[profile pwn]").is_err());
+        assert!(parse_scopes("sso:account:access\rfoo").is_err());
+        assert!(parse_scopes("sso:account access").is_err());
     }
 }

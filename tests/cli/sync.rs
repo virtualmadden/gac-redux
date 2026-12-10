@@ -273,6 +273,41 @@ fn sync_remove_keeps_the_session_setup_wrote_into_the_block() {
 }
 
 #[test]
+fn sync_remove_preserves_raw_session_lines_inside_block() {
+    let sandbox = Sandbox::new();
+    sandbox.write_config(
+        "\
+# BEGIN gac-redux sync session=corp mode=sso name={account}/{role}
+# Managed by gac-redux: edits inside this block are replaced on the next sync.
+[sso-session corp]
+# user note on the session
+sso_start_url           = https://corp.awsapps.com/start
+sso_region              = us-west-2
+sso_registration_scopes = sso:account:access
+custom_key              = keep-me
+
+[profile payments-prod/ReadOnly]
+sso_session = corp
+sso_account_id = 111122223333
+sso_role_name = ReadOnly
+# END gac-redux sync session=corp
+",
+    );
+    sandbox.gac().args(["sync", "--remove"]).assert().success();
+    assert_eq!(
+        sandbox.config(),
+        "\
+[sso-session corp]
+# user note on the session
+sso_start_url           = https://corp.awsapps.com/start
+sso_region              = us-west-2
+sso_registration_scopes = sso:account:access
+custom_key              = keep-me
+"
+    );
+}
+
+#[test]
 fn sync_remove_warns_about_profiles_that_chain_from_the_block() {
     let sandbox = Sandbox::with_session();
     login_device(&sandbox);

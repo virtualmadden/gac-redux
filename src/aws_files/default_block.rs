@@ -46,6 +46,8 @@ pub enum DefaultError {
     Duplicate { line: usize },
     #[error("line {line}: the gac default block does not hold a [default] section")]
     NoSection { line: usize },
+    #[error("line {line}: unexpected section header inside the gac default block")]
+    ExtraSection { line: usize },
     #[error("line {line}: a second [default] section")]
     TwoSections { line: usize },
     #[error("line {line}: [profile default] in the config file names the default profile too")]
@@ -82,6 +84,14 @@ pub fn find(content: &str) -> Result<Found, DefaultError> {
                 .is_some_and(|l| section_name(l) == Some(Name::Default))
             {
                 return Err(DefaultError::NoSection { line: line_no });
+            }
+            if let Some(extra) = (index + 1..close).find(|&i| {
+                let raw_line = text(lines[i].1);
+                raw_line != NOTICE
+                    && section::is_header(&raw_line)
+                    && i != first_header_index(&lines, index + 1, close)
+            }) {
+                return Err(DefaultError::ExtraSection { line: extra + 1 });
             }
             let (end_start, end_raw) = lines[close];
             managed = Some(Section {
@@ -137,6 +147,12 @@ fn section_name(line: &str) -> Option<Name> {
         ["profile", "default"] => Name::ProfileDefault,
         _ => Name::Other,
     })
+}
+
+fn first_header_index(lines: &[(usize, &str)], start: usize, end: usize) -> usize {
+    (start..end)
+        .find(|&i| lines[i].1.trim_end_matches(['\n', '\r']) != NOTICE)
+        .unwrap_or(start)
 }
 
 /// A new `[default]` section with no keys.
@@ -264,6 +280,11 @@ region = eu-west-1
         assert_eq!(
             find("# BEGIN gac-redux default\nx = 1\n# END gac-redux default\n").unwrap_err(),
             DefaultError::NoSection { line: 1 }
+        );
+        assert_eq!(
+            find("# BEGIN gac-redux default\n[default]\nregion = us-west-2\n[profile extra]\nregion = eu-west-1\n# END gac-redux default\n")
+                .unwrap_err(),
+            DefaultError::ExtraSection { line: 4 }
         );
         let block = render(&empty(), "\n");
         assert!(matches!(
