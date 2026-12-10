@@ -220,7 +220,7 @@ it.
 `gac doctor` checks the AWS config, the credentials file and the caches, and suggests a fix for
 each problem it finds. It changes nothing, except that it refreshes an expired SSO token as the
 next AWS command would, to find out whether the session still works. `gac doctor --fix` applies
-the mechanical ones: private file modes, removing a gac block whose `[sso-session]` is gone,
+the mechanical ones: private file modes on Unix (on Windows, `gac doctor` warns on loose ACLs for secret files and cache directories), removing a gac block whose `[sso-session]` is gone,
 adding the scope that gets a session refresh tokens, and moving legacy profiles with an inline
 `sso_start_url` onto an `[sso-session]`. A fix to lines you wrote shows its diff and asks first.
 

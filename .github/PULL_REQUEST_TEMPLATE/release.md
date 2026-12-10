@@ -18,4 +18,5 @@ Follows [docs/releasing.md](https://github.com/virtualmadden/gac-redux/blob/main
 - [ ] Annotated tag `vX.Y.Z` pushed on the merge commit
 - [ ] Release workflow passed; the release has the notes, archives, packages and `SHA256SUMS`
 - [ ] Homebrew installs X.Y.Z
+- [ ] Scoop manifest updated
 - [ ] winget pull request passes validation; CLA signed if asked; the previous version's pull request closed
